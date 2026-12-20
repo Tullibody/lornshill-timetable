@@ -2,11 +2,11 @@
   "latestVersionCode": 4,
   "latestVersionName": "0.6.2",
   "apkUrl": "https://github.com/Tullibody/lornshill-timetable/releases/latest/download/LornshillTimetable.apk",
-  "whatsNew": "• Wear OS Smartwatch Companion App support!\n• Bi-directional timetable sync between watch and phone.\n• Glanceable Wear OS Tile for current and upcoming periods.\n• Performance improvements and bug fixes.",
+  "whatsNew": "What's new in v0.6.2 (since v0.6.1):\n• Smart School Vicinity Checker: checks ~1 minute before each 5-minute alert, adds a Period 1 'Are you going to school?' Yes/No prompt, and sends Day 1 / Day 2 Out Of School notifications when away.\n• More reliable location & alarms: improved indoor accuracy handling, longer break/lunch grace window, geofence fixes, and UK GMT/BST DST-safe scheduling.\n• Quiet app update notifications with daily background checks and a direct download action.\n• Home screen timetable widget for quick access to your current and next class.\n• Cloud sync with lornshill.com using weekly sync codes.\n• Updated Wear OS companion app, tile, lunch view, and app icons.\n• Improved period editor, faculty directory, and bell-time countdowns.\n• Developer access updated to match lornshill.com's salted SHA-256 verification.",
   "notifications": [
     {
       "id": "notice-002",
-      "enabled": true,
+      "enabled": false,
       "title": "Welcome to Version 0.6",
       "message": "Welcome to Lornshill Timetable v0.6!\n\nThis update introduces full Wear OS Smartwatch companion support, automatic watch syncing, and timetable improvements.",
       "buttonText": "Got It"

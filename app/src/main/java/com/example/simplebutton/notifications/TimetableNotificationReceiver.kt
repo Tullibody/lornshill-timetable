@@ -100,13 +100,13 @@ class TimetableNotificationReceiver : BroadcastReceiver() {
                     enableVibration(true)
                 }
 
-                // 4. App updates channel
+                // 4. App updates channel (low importance — non-intrusive, not top priority)
                 val updatesChannel = NotificationChannel(
                     CHANNEL_UPDATES_ID,
                     "App Updates",
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Alerts when a new version of Lornshill Timetable is available"
+                    description = "Quiet alerts when a new version of Lornshill Timetable is available"
                 }
 
                 notificationManager.createNotificationChannel(periodChannel)
@@ -240,7 +240,7 @@ class TimetableNotificationReceiver : BroadcastReceiver() {
                         }
                     )
                 )
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setContentIntent(tapPendingIntent)
                 .setAutoCancel(true)
 
