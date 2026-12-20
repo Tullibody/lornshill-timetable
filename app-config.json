@@ -1,8 +1,8 @@
 {
-  "latestVersionCode": 4,
-  "latestVersionName": "0.6.2",
+  "latestVersionCode": 5,
+  "latestVersionName": "0.6.3",
   "apkUrl": "https://github.com/Tullibody/lornshill-timetable/releases/latest/download/LornshillTimetable.apk",
-  "whatsNew": "What's new in v0.6.2 (since v0.6.1):\n• Smart School Vicinity Checker: checks ~1 minute before each 5-minute alert, adds a Period 1 'Are you going to school?' Yes/No prompt, and sends Day 1 / Day 2 Out Of School notifications when away.\n• More reliable location & alarms: improved indoor accuracy handling, longer break/lunch grace window, geofence fixes, and UK GMT/BST DST-safe scheduling.\n• Quiet app update notifications with daily background checks and a direct download action.\n• Home screen timetable widget for quick access to your current and next class.\n• Cloud sync with lornshill.com using weekly sync codes.\n• Updated Wear OS companion app, tile, lunch view, and app icons.\n• Improved period editor, faculty directory, and bell-time countdowns.\n• Developer access updated to match lornshill.com's salted SHA-256 verification.",
+  "whatsNew": "What's new in v0.6.3 (since v0.6.2):\n• Smart School Vicinity Checker: checks ~1 minute before each 5-minute alert, adds a Period 1 'Are you going to school?' Yes/No prompt (auto-clears if you arrive at school before opening), and sends Day 1 / Day 2 Out Of School notifications.\n• More reliable location & alarms: improved indoor drift handling, 95-minute break/lunch grace window, geofence fixes, Android 12+ Precise location warnings, and UK GMT/BST DST-safe scheduling.\n• Quiet app update notifications: low-priority daily background check with a direct 'Update Now' download action and DevPanel preview.\n• Developer access now uses salted SHA-256 verification matching lornshill.com.",
   "notifications": [
     {
       "id": "notice-002",
