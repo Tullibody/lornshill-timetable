@@ -31,6 +31,31 @@ data class TimetablePeriod(
 
     val formattedEndTime: String
         get() = String.format("%02d:%02d", endTime.hour, endTime.minute)
+
+    val departmentEmoji: String
+        get() = SubjectDepartmentHelper.getDepartmentEmoji(subject)
+
+    val bellStartTime: LocalTime
+        get() {
+            val bell = SchoolSchedule.getBellSlotTimes(dayOfWeek, periodIndex)
+            val standard = SchoolSchedule.getStandardSlotTimes(dayOfWeek, periodIndex)
+            return if (bell != null && standard != null && (startTime == standard.first || startTime == bell.first)) {
+                bell.first
+            } else {
+                startTime
+            }
+        }
+
+    val bellEndTime: LocalTime
+        get() {
+            val bell = SchoolSchedule.getBellSlotTimes(dayOfWeek, periodIndex)
+            val standard = SchoolSchedule.getStandardSlotTimes(dayOfWeek, periodIndex)
+            return if (bell != null && standard != null && (endTime == standard.second || endTime == bell.second)) {
+                bell.second
+            } else {
+                endTime
+            }
+        }
 }
 
 enum class PeriodState {
@@ -44,6 +69,16 @@ data class PeriodCountdownStatus(
     val state: PeriodState,
     val minutesDiff: Long,
     val badgeText: String
+)
+
+data class PrecisePeriodCountdownStatus(
+    val state: PeriodState,
+    val totalSecondsDiff: Long,
+    val minutes: Long,
+    val seconds: Long,
+    val badgeText: String,
+    val badgeTextWithSeconds: String,
+    val progressFraction: Float
 )
 
 /**
@@ -101,6 +136,27 @@ object SchoolSchedule {
                 else -> null
             }
             else -> null
+        }
+    }
+
+    /**
+     * Real bell schedule times for dynamic countdown features.
+     * On normal days (Monday, Tuesday, Thursday, Friday):
+     * - Period 1 warning bell / start is at 08:58 (instead of 09:00 on the dot).
+     * - Period 5 dismisses / ends at 14:04.
+     * - Period 6 starts at 14:04 (at 04 not 05).
+     * Wednesday is unaffected ("not wed").
+     */
+    fun getBellSlotTimes(day: DayOfWeek, periodIndex: Int): Pair<LocalTime, LocalTime>? {
+        val standard = getStandardSlotTimes(day, periodIndex) ?: return null
+        return when (day) {
+            DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY -> when (periodIndex) {
+                1 -> LocalTime.of(8, 58) to standard.second
+                5 -> standard.first to LocalTime.of(14, 4)
+                6 -> LocalTime.of(14, 4) to standard.second
+                else -> standard
+            }
+            else -> standard
         }
     }
 

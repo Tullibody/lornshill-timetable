@@ -48,6 +48,8 @@ object MobileWearableSyncManager {
             val putDataMapReq = PutDataMapRequest.create(TimetableSyncContract.PATH_TIMETABLE_DATA).apply {
                 dataMap.putString(TimetableSyncContract.KEY_TIMETABLE_JSON, timetableJson)
                 dataMap.putString(TimetableSyncContract.KEY_PROFILE_JSON, profileJson)
+                dataMap.putBoolean(TimetableSyncContract.KEY_OFF_SCHOOL_MODE, repository.isEffectiveOffSchoolMode)
+                dataMap.putBoolean(TimetableSyncContract.KEY_VICINITY_CHECK_ENABLED, repository.schoolVicinityCheckEnabled.value)
                 dataMap.putLong(TimetableSyncContract.KEY_TIMESTAMP, now)
                 setUrgent()
             }
@@ -62,7 +64,14 @@ object MobileWearableSyncManager {
             }
 
             val messageClient = Wearable.getMessageClient(context)
-            val payload = timetableJson.toByteArray(StandardCharsets.UTF_8)
+            val messageObj = org.json.JSONObject().apply {
+                put(TimetableSyncContract.KEY_TIMETABLE_JSON, timetableJson)
+                put(TimetableSyncContract.KEY_PROFILE_JSON, profileJson)
+                put(TimetableSyncContract.KEY_OFF_SCHOOL_MODE, repository.isEffectiveOffSchoolMode)
+                put(TimetableSyncContract.KEY_VICINITY_CHECK_ENABLED, repository.schoolVicinityCheckEnabled.value)
+                put(TimetableSyncContract.KEY_TIMESTAMP, now)
+            }
+            val payload = messageObj.toString().toByteArray(StandardCharsets.UTF_8)
             var sentMessages = 0
 
             for (node in nodes) {

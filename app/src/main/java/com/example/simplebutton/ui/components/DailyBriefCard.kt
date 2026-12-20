@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.simplebutton.model.DailyBriefSummary
@@ -200,13 +201,13 @@ fun DailyBriefCard(
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (summary.hasMaths || summary.hasEnglish) {
+                            if (summary.hasCore) {
                                 if (colors.isDark) Color(0xFF064E3B).copy(alpha = 0.4f) else Color(0xFFF0FDF4)
                             } else colors.chipBg
                         )
                         .border(
                             1.dp,
-                            if (summary.hasMaths || summary.hasEnglish) {
+                            if (summary.hasCore) {
                                 if (colors.isDark) Color(0xFF10B981) else Color(0xFF86EFAC)
                             } else Color.Transparent,
                             RoundedCornerShape(12.dp)
@@ -219,13 +220,17 @@ fun DailyBriefCard(
                             fontFamily = Lexend,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (summary.hasMaths || summary.hasEnglish) (if (colors.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)) else colors.textSecondary
+                            color = if (summary.hasCore) (if (colors.isDark) Color(0xFF86EFAC) else Color(0xFF15803D)) else colors.textSecondary
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         val label = when {
+                            summary.hasMaths && summary.hasEnglish && summary.hasPeCore -> "Maths, Eng & PE"
                             summary.hasMaths && summary.hasEnglish -> "Maths & English"
+                            summary.hasMaths && summary.hasPeCore -> "Maths & PE Core"
+                            summary.hasEnglish && summary.hasPeCore -> "English & PE Core"
                             summary.hasMaths -> "Maths Scheduled"
                             summary.hasEnglish -> "English Scheduled"
+                            summary.hasPeCore -> "PE Core Scheduled"
                             else -> "No Core Today"
                         }
                         Text(
@@ -233,7 +238,9 @@ fun DailyBriefCard(
                             fontFamily = Lexend,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (summary.hasMaths || summary.hasEnglish) (if (colors.isDark) Color(0xFFA7F3D0) else Color(0xFF14532D)) else colors.textPrimary
+                            color = if (summary.hasCore) (if (colors.isDark) Color(0xFFA7F3D0) else Color(0xFF14532D)) else colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

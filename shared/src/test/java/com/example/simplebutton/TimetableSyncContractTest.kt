@@ -89,4 +89,19 @@ class TimetableSyncContractTest {
         val allSlots = SchoolSchedule.createAllWeeklySlots()
         assertEquals(31, allSlots.size)
     }
+
+    @Test
+    fun testClassNamePlaceholderForS1AndS2() {
+        assertEquals("e.g. 1O2, 1D1", UserProfile.getClassNamePlaceholder("S1"))
+        assertEquals("e.g. 2O2, 2D1", UserProfile.getClassNamePlaceholder("S2"))
+        // Any other year defaults to S1 format
+        assertEquals("e.g. 1O2, 1D1", UserProfile.getClassNamePlaceholder("S3"))
+        assertEquals("e.g. 1O2, 1D1", UserProfile.getClassNamePlaceholder(""))
+    }
+
+    @Test
+    fun testSyncContractKeys() {
+        assertEquals("off_school_mode", TimetableSyncContract.KEY_OFF_SCHOOL_MODE)
+        assertEquals("vicinity_check_enabled", TimetableSyncContract.KEY_VICINITY_CHECK_ENABLED)
+    }
 }

@@ -1,9 +1,19 @@
 package com.example.simplebutton.ui.screens
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,7 +75,14 @@ import android.widget.Toast
 import com.example.simplebutton.model.FacultyDatabase
 import com.example.simplebutton.model.GoogleSheetsFacultyReader
 import com.example.simplebutton.model.SheetSyncResult
+import com.example.simplebutton.notifications.SchoolGeofenceManager
+import com.example.simplebutton.notifications.SchoolVicinityChecker
+import com.example.simplebutton.notifications.TimetableNotificationScheduler
 import com.example.simplebutton.remote.RemoteConfigManager
+import com.example.simplebutton.remote.TimetableCloudSyncManager
+import com.example.simplebutton.security.DevAuth
+import com.example.simplebutton.ui.components.CloudSyncDialog
+import com.example.simplebutton.ui.components.CloudSyncTab
 import com.example.simplebutton.wear.MobileWearableSyncManager
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -127,10 +144,104 @@ fun SettingsScreen(
     var showFacultyInfoDialog by remember { mutableStateOf(false) }
     var showSheetConfigDialog by remember { mutableStateOf(false) }
     var isSyncingSheet by remember { mutableStateOf(false) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
+    var cloudSyncTab by remember { mutableStateOf(CloudSyncTab.PULL) }
+    var activeCloudSyncMeta by remember { mutableStateOf(TimetableCloudSyncManager.loadActiveMeta(context)) }
+    var showBackgroundLocationDialog by remember { mutableStateOf(false) }
+    var isCheckingVicinity by remember { mutableStateOf(false) }
+    var hasBgLocationPerm by remember { mutableStateOf(SchoolVicinityChecker.hasBackgroundLocationPermission(context)) }
+    var hasFgLocationPerm by remember { mutableStateOf(SchoolVicinityChecker.hasForegroundLocationPermission(context)) }
+    var hasPreciseLocationPerm by remember { mutableStateOf(SchoolVicinityChecker.hasPreciseLocationPermission(context)) }
+    var isLocationServiceOn by remember { mutableStateOf(SchoolVicinityChecker.isSystemLocationEnabled(context)) }
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun refreshLocationStatuses() {
+        hasFgLocationPerm = SchoolVicinityChecker.hasForegroundLocationPermission(context)
+        hasPreciseLocationPerm = SchoolVicinityChecker.hasPreciseLocationPermission(context)
+        hasBgLocationPerm = SchoolVicinityChecker.hasBackgroundLocationPermission(context)
+        isLocationServiceOn = SchoolVicinityChecker.isSystemLocationEnabled(context)
+    }
+
+    fun activateVicinityCheckerAndCheck(promptBackgroundIfMissing: Boolean) {
+        repository.setSchoolVicinityCheckEnabled(true)
+        TimetableNotificationScheduler.scheduleAll(context, repository)
+        SchoolGeofenceManager.registerGeofence(context, force = true)
+        refreshLocationStatuses()
+        isCheckingVicinity = true
+        coroutineScope.launch {
+            val check = SchoolVicinityChecker.checkIsAtSchool(context, repository, isBackgroundCheck = false)
+            isCheckingVicinity = false
+            when (check.result) {
+                SchoolVicinityChecker.VicinityResult.WITHIN_VICINITY -> {
+                    val dist = check.distanceMeters ?: 0.0
+                    repository.recordVicinityObservation(true, dist.toFloat(), source = check.source)
+                    Toast.makeText(context, "At school (${dist.toInt()}m) · Notifications active", Toast.LENGTH_SHORT).show()
+                }
+                SchoolVicinityChecker.VicinityResult.OUTSIDE_VICINITY -> {
+                    val dist = check.distanceMeters ?: 0.0
+                    repository.recordVicinityObservation(false, dist.toFloat(), source = check.source)
+                    Toast.makeText(context, "Away from school (${dist.toInt()}m) · Pre-check active before class", Toast.LENGTH_SHORT).show()
+                }
+                SchoolVicinityChecker.VicinityResult.LOCATION_UNAVAILABLE -> {
+                    repository.recordVicinityUnavailable(check.source)
+                    Toast.makeText(context, "School Vicinity Checker enabled (${check.source})", Toast.LENGTH_SHORT).show()
+                }
+            }
+            MobileWearableSyncManager.syncAsync(context, repository)
+            if (promptBackgroundIfMissing && !SchoolVicinityChecker.hasBackgroundLocationPermission(context)) {
+                showBackgroundLocationDialog = true
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshLocationStatuses()
+                if (repository.schoolVicinityCheckEnabled.value) {
+                    SchoolGeofenceManager.registerGeofence(context, force = false)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val userProfile = repository.userProfile.value
     val dailyBriefEnabled = repository.dailyBriefEnabled.value
+
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        refreshLocationStatuses()
+        if (isGranted) {
+            SchoolGeofenceManager.registerGeofence(context, force = true)
+            Toast.makeText(context, "Background location granted · Auto Off School fully active", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Open Permissions → Location → 'Allow all the time'", Toast.LENGTH_LONG).show()
+            try {
+                val appSettingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+                context.startActivity(appSettingsIntent)
+            } catch (_: Exception) {}
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        refreshLocationStatuses()
+        if (fineGranted || coarseGranted) {
+            activateVicinityCheckerAndCheck(promptBackgroundIfMissing = true)
+        } else {
+            repository.setSchoolVicinityCheckEnabled(false)
+            Toast.makeText(context, "Location permission is required for School Vicinity Checker", Toast.LENGTH_LONG).show()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -400,58 +511,400 @@ fun SettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = colors.cardBg),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Column {
+                        // 1. Master Enable Notifications
                         Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.blueContainer),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Notifications,
-                                    contentDescription = null,
-                                    tint = colors.accentCobalt,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.blueContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Notifications,
+                                        contentDescription = null,
+                                        tint = colors.accentCobalt,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column {
+                                    Text(
+                                        text = "Enable Notifications",
+                                        fontFamily = Lexend,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Get notified 5m before upcoming periods",
+                                        fontFamily = Lexend,
+                                        fontSize = 12.5.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column {
-                                Text(
-                                    text = "Enable Notifications",
-                                    fontFamily = Lexend,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
+
+                            Switch(
+                                checked = notificationsEnabled,
+                                onCheckedChange = { onToggleNotifications(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = colors.accentCobalt
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Get notified about upcoming periods.",
-                                    fontFamily = Lexend,
-                                    fontSize = 12.5.sp,
-                                    color = colors.textSecondary
-                                )
-                            }
+                            )
                         }
 
-                        Switch(
-                            checked = notificationsEnabled,
-                            onCheckedChange = { onToggleNotifications(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = colors.accentCobalt
+                        androidx.compose.material3.HorizontalDivider(color = colors.cardSecondaryBg)
+
+                        // 2. Off School Mode Toggle
+                        val isOffSchool = repository.offSchoolModeEnabled.value
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isOffSchool) Color(0xFFFEE2E2) else colors.cardSecondaryBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(text = "🏖️", fontSize = 18.sp)
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "Off School Mode",
+                                            fontFamily = Lexend,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textPrimary
+                                        )
+                                        if (isOffSchool) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFFDC2626).copy(alpha = 0.15f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "PAUSED",
+                                                    fontFamily = Lexend,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color(0xFFDC2626)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Temporarily pauses notifications during sickness, study leave, or holidays.",
+                                        fontFamily = Lexend,
+                                        fontSize = 12.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = isOffSchool,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        repository.setOffSchoolModeEnabled(true)
+                                    } else {
+                                        repository.turnOffOffSchoolMode(context)
+                                    }
+                                    MobileWearableSyncManager.syncAsync(context, repository)
+                                    Toast.makeText(
+                                        context,
+                                        if (enabled) "Off School Mode active · Notifications paused" else "Off School Mode disabled · Notifications resumed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFFDC2626)
+                                )
                             )
-                        )
+                        }
+
+                        androidx.compose.material3.HorizontalDivider(color = colors.cardSecondaryBg)
+
+                        // 3. School Vicinity Checker Toggle (Optional Add-on)
+                        val isVicinityCheck = repository.schoolVicinityCheckEnabled.value
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isVicinityCheck) Color(0xFFD1FAE5) else colors.cardSecondaryBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = "📍", fontSize = 18.sp)
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "School Vicinity Checker",
+                                                fontFamily = Lexend,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.textPrimary
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(colors.accentCobalt.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "OPTIONAL",
+                                                    fontFamily = Lexend,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = colors.accentCobalt
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Auto-pause period alerts when away from Lornshill Academy grounds (${SchoolVicinityChecker.DEFAULT_VICINITY_RADIUS_METERS.toInt()}m radius).",
+                                            fontFamily = Lexend,
+                                            fontSize = 12.sp,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+
+                                Switch(
+                                    checked = isVicinityCheck,
+                                    onCheckedChange = { enabled ->
+                                        if (enabled) {
+                                            refreshLocationStatuses()
+                                            if (hasFgLocationPerm) {
+                                                activateVicinityCheckerAndCheck(promptBackgroundIfMissing = true)
+                                            } else {
+                                                locationPermissionLauncher.launch(
+                                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                                )
+                                            }
+                                        } else {
+                                            repository.setSchoolVicinityCheckEnabled(false)
+                                            repository.setAutoOffSchoolActive(false)
+                                            TimetableNotificationScheduler.scheduleAll(context, repository)
+                                            SchoolGeofenceManager.removeGeofence(context)
+                                            MobileWearableSyncManager.syncAsync(context, repository)
+                                            Toast.makeText(context, "School Vicinity Checker disabled", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = Color(0xFF059669)
+                                    )
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Text(
+                                text = "⚡ Battery-smart: Checks ~1 minute before each 5-minute period alert using OS geofencing + fused location. Enters Out Of School Mode automatically when away.",
+                                fontFamily = Lexend,
+                                fontSize = 11.5.sp,
+                                color = colors.textMuted,
+                                lineHeight = 16.sp
+                            )
+
+                            if (isVicinityCheck) {
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                if (!hasFgLocationPerm) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFFEF3C7))
+                                            .clickable {
+                                                locationPermissionLauncher.launch(
+                                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "⚠️ Location permission missing. Tap to allow location access.",
+                                            fontFamily = Lexend,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF92400E)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                } else if (!hasPreciseLocationPerm) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFFEF3C7))
+                                            .clickable {
+                                                try {
+                                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                        data = Uri.fromParts("package", context.packageName, null)
+                                                    }
+                                                    context.startActivity(intent)
+                                                } catch (_: Exception) {}
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "⚠️ Approximate location only. Enable 'Precise' location for accurate school detection. Tap to open Settings →",
+                                            fontFamily = Lexend,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF92400E),
+                                            lineHeight = 15.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                } else if (!hasBgLocationPerm) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFFEF3C7))
+                                            .clickable { showBackgroundLocationDialog = true }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "⚠️ Set location to 'Allow all the time' so Off School Mode works reliably in the background. Tap to fix →",
+                                            fontFamily = Lexend,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF92400E),
+                                            lineHeight = 15.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+
+                                if (!isLocationServiceOn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFFFEE2E2))
+                                            .clickable {
+                                                context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "⚠️ Phone Location is turned OFF. Tap to enable Location Services →",
+                                            fontFamily = Lexend,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF991B1B)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        if (repository.lastVicinityCheckTime.value > 0L) {
+                                            val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(repository.lastVicinityCheckTime.value))
+                                            val atSchool = repository.lastVicinityCheckAtSchool.value
+                                            val dist = repository.lastVicinityCheckDistance.value
+                                            val distStr = if (dist >= 0) " (${dist.toInt()}m from school)" else ""
+                                            Text(
+                                                text = "Status: ${if (atSchool) "🟢 Within School Grounds" else "🟠 Outside School · Alerts Paused"}$distStr · $timeStr",
+                                                fontFamily = Lexend,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (atSchool) Color(0xFF059669) else Color(0xFFD97706)
+                                            )
+                                        } else if (repository.lastVicinityCheckSource.value.isNotBlank()) {
+                                            Text(
+                                                text = "Status: Waiting for location (${repository.lastVicinityCheckSource.value})",
+                                                fontFamily = Lexend,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFD97706)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "Status: Checking school vicinity...",
+                                                fontFamily = Lexend,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.textSecondary
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.accentCobalt.copy(alpha = 0.12f))
+                                            .clickable(enabled = !isCheckingVicinity) {
+                                                activateVicinityCheckerAndCheck(promptBackgroundIfMissing = false)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCheckingVicinity) "Checking..." else "Check Now",
+                                            fontFamily = Lexend,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.accentCobalt
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -465,6 +918,36 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column {
+                        SettingsRow(
+                            icon = Icons.Default.Refresh,
+                            title = "Sync from lornshill.com",
+                            subtitle = if (activeCloudSyncMeta != null) {
+                                "Code ${activeCloudSyncMeta!!.code} · ${TimetableCloudSyncManager.formatExpirySummary(activeCloudSyncMeta!!.expiresAt)}"
+                            } else {
+                                "Pull profile & timetable using your weekly site code"
+                            },
+                            tintColor = colors.accentCobalt,
+                            onClick = {
+                                cloudSyncTab = CloudSyncTab.PULL
+                                showCloudSyncDialog = true
+                            }
+                        )
+
+                        androidx.compose.material3.HorizontalDivider(color = colors.cardSecondaryBg)
+
+                        SettingsRow(
+                            icon = Icons.Default.Share,
+                            title = if (activeCloudSyncMeta != null) "Manage Weekly Sync Code" else "Create Weekly Sync Code",
+                            subtitle = "Upload this week's timetable (auto-deletes Friday)",
+                            tintColor = Color(0xFF059669),
+                            onClick = {
+                                cloudSyncTab = CloudSyncTab.PUSH
+                                showCloudSyncDialog = true
+                            }
+                        )
+
+                        androidx.compose.material3.HorizontalDivider(color = colors.cardSecondaryBg)
+
                         SettingsRow(
                             icon = Icons.Default.Delete,
                             title = "Clear All Lessons",
@@ -544,7 +1027,7 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Your timetable automatically syncs to your Android Wear OS watch whenever you make changes. Use the watch app to view your current class, room, and countdown directly on your wrist.",
+                            text = "Your timetable automatically syncs to your Android Wear OS watch whenever you make changes. Use the watch app to view your current class and countdown directly on your wrist.",
                             fontFamily = Lexend,
                             fontSize = 12.sp,
                             color = colors.textSecondary,
@@ -982,7 +1465,7 @@ fun SettingsScreen(
                             value = editClass,
                             onValueChange = { editClass = it },
                             label = { Text("Class Name (Optional)", fontFamily = Lexend) },
-                            placeholder = { Text("e.g. 1C1, 2D1", fontFamily = Lexend, color = colors.textMuted) },
+                            placeholder = { Text(UserProfile.getClassNamePlaceholder(editYear), fontFamily = Lexend, color = colors.textMuted) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),
                             singleLine = true,
@@ -1225,7 +1708,7 @@ fun SettingsScreen(
                         .clip(RoundedCornerShape(10.dp))
                         .background(LornshillButtonGradient)
                         .clickable {
-                            if (enteredCode.trim() == "dev1") {
+                            if (DevAuth.verifyDevPassword(enteredCode)) {
                                 showCodeDialog = false
                                 onOpenDevPanel()
                             } else {
@@ -1246,6 +1729,60 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showCodeDialog = false }) {
                     Text("Cancel", fontFamily = Lexend, color = colors.textSecondary)
+                }
+            },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = colors.cardBg
+        )
+    }
+
+    // Background Location Permission Rationale Dialog
+    if (showBackgroundLocationDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackgroundLocationDialog = false },
+            title = {
+                Text(
+                    text = "ALLOW BACKGROUND LOCATION",
+                    fontFamily = Staatliches,
+                    fontSize = 18.sp,
+                    color = colors.textPrimary,
+                    letterSpacing = 0.5.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "So Lornshill Timetable can automatically pause notifications when you leave or are away from school (even when the app is closed), please choose \"Allow all the time\" for Location permission on the next screen.",
+                    fontFamily = Lexend,
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(LornshillButtonGradient)
+                        .clickable {
+                            showBackgroundLocationDialog = false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Continue",
+                        fontFamily = Lexend,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackgroundLocationDialog = false }) {
+                    Text("Not Now", fontFamily = Lexend, color = colors.textSecondary)
                 }
             },
             shape = RoundedCornerShape(24.dp),
@@ -1305,6 +1842,25 @@ fun SettingsScreen(
             },
             shape = RoundedCornerShape(24.dp),
             containerColor = colors.cardBg
+        )
+    }
+
+    if (showCloudSyncDialog) {
+        CloudSyncDialog(
+            repository = repository,
+            initialTab = cloudSyncTab,
+            onDismiss = {
+                showCloudSyncDialog = false
+                activeCloudSyncMeta = TimetableCloudSyncManager.loadActiveMeta(context)
+            },
+            onSyncCompleted = { entry ->
+                activeCloudSyncMeta = TimetableCloudSyncManager.loadActiveMeta(context)
+                Toast.makeText(
+                    context,
+                    "Synced ${entry.assignedLessonsCount} lessons from lornshill.com!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         )
     }
 

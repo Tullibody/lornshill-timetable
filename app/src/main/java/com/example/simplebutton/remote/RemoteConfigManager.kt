@@ -8,6 +8,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.pm.PackageInfoCompat
+import com.example.simplebutton.notifications.TimetableNotificationReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -37,6 +38,8 @@ object RemoteConfigManager {
     private const val KEY_CONFIG_URL = "remote_config_url"
     private const val KEY_LAST_UPDATE_SHOWN_VERSION = "last_update_shown_version"
     private const val KEY_LAST_UPDATE_SHOWN_TIMESTAMP = "last_update_shown_timestamp"
+    private const val KEY_LAST_UPDATE_NOTIFIED_VERSION = "last_update_notified_version"
+    private const val KEY_LAST_UPDATE_NOTIFIED_TIMESTAMP = "last_update_notified_timestamp"
     private const val KEY_DISMISSED_NOTIFICATIONS = "dismissed_notification_ids"
     private const val KEY_CACHED_CONFIG_JSON = "cached_remote_config_json"
     private const val KEY_LAST_FETCH_TIME = "last_fetch_timestamp"
@@ -133,12 +136,39 @@ object RemoteConfigManager {
     }
 
     /**
-     * Resets the weekly cooldown so the update popup can be tested immediately in Dev Panel.
+     * Returns the version code for which a system update notification was last sent.
+     */
+    fun getLastNotifiedVersionCode(context: Context): Long {
+        return getPrefs(context).getLong(KEY_LAST_UPDATE_NOTIFIED_VERSION, 0L)
+    }
+
+    /**
+     * Returns the timestamp (epoch ms) when a system update notification was last sent.
+     */
+    fun getLastNotifiedTimestamp(context: Context): Long {
+        return getPrefs(context).getLong(KEY_LAST_UPDATE_NOTIFIED_TIMESTAMP, 0L)
+    }
+
+    /**
+     * Records that a system update notification was dispatched for the given version code.
+     */
+    fun recordUpdateNotificationShown(context: Context, versionCode: Long) {
+        getPrefs(context).edit()
+            .putLong(KEY_LAST_UPDATE_NOTIFIED_VERSION, versionCode)
+            .putLong(KEY_LAST_UPDATE_NOTIFIED_TIMESTAMP, System.currentTimeMillis())
+            .apply()
+    }
+
+    /**
+     * Resets the weekly cooldown (both popup and system notification) so updates
+     * can be tested immediately in Dev Panel.
      */
     fun resetUpdateCooldown(context: Context) {
         getPrefs(context).edit()
             .remove(KEY_LAST_UPDATE_SHOWN_VERSION)
             .remove(KEY_LAST_UPDATE_SHOWN_TIMESTAMP)
+            .remove(KEY_LAST_UPDATE_NOTIFIED_VERSION)
+            .remove(KEY_LAST_UPDATE_NOTIFIED_TIMESTAMP)
             .apply()
     }
 
@@ -198,6 +228,24 @@ object RemoteConfigManager {
         val elapsed = currentTimeMillis - lastShownTimestamp
         return elapsed >= COOLDOWN_7_DAYS_MILLIS
     }
+
+    /**
+     * Checks whether a system update notification should be dispatched.
+     * Uses the same version comparison and 7-day cooldown rules as [shouldShowUpdatePrompt].
+     */
+    fun shouldSendUpdateNotification(
+        installedVersionCode: Long,
+        latestVersionCode: Long,
+        lastNotifiedVersion: Long,
+        lastNotifiedTimestamp: Long,
+        currentTimeMillis: Long = System.currentTimeMillis()
+    ): Boolean = shouldShowUpdatePrompt(
+        installedVersionCode = installedVersionCode,
+        latestVersionCode = latestVersionCode,
+        lastShownVersion = lastNotifiedVersion,
+        lastShownTimestamp = lastNotifiedTimestamp,
+        currentTimeMillis = currentTimeMillis
+    )
 
     /**
      * Parses an ISO 8601 timestamp string into an Instant.
@@ -339,7 +387,10 @@ object RemoteConfigManager {
      * Designed to be called safely on app startup or manually from Dev Panel.
      * Never crashes and never prevents the app from functioning.
      */
-    suspend fun fetchAndCheck(context: Context): RemoteConfigFetchResult {
+    suspend fun fetchAndCheck(
+        context: Context,
+        postSystemNotificationIfDue: Boolean = false
+    ): RemoteConfigFetchResult {
         isChecking.value = true
         val url = getConfigUrl(context)
 
@@ -357,7 +408,11 @@ object RemoteConfigManager {
                         .putLong(KEY_LAST_FETCH_TIME, System.currentTimeMillis())
                         .apply()
 
-                    evaluateConfig(context, config)
+                    evaluateConfig(
+                        context = context,
+                        config = config,
+                        postSystemNotificationIfDue = postSystemNotificationIfDue
+                    )
 
                     lastCheckStatus.value = "Success"
                     lastCheckTimestamp.value = System.currentTimeMillis()
@@ -381,7 +436,11 @@ object RemoteConfigManager {
                     try {
                         val config = parseConfigJson(cached)
                         latestRemoteConfig.value = config
-                        evaluateConfig(context, config)
+                        evaluateConfig(
+                            context = context,
+                            config = config,
+                            postSystemNotificationIfDue = false
+                        )
                     } catch (_: Exception) {
                         // Ignore cache parse failure
                     }
@@ -395,7 +454,11 @@ object RemoteConfigManager {
     /**
      * Evaluates a parsed configuration against the local device state.
      */
-    fun evaluateConfig(context: Context, config: RemoteConfigData) {
+    fun evaluateConfig(
+        context: Context,
+        config: RemoteConfigData,
+        postSystemNotificationIfDue: Boolean = false
+    ) {
         val installedCode = getInstalledVersionCode(context)
         val update = config.updateInfo
 
@@ -417,6 +480,23 @@ object RemoteConfigManager {
                 activeUpdateInfo.value = update
             } else {
                 activeUpdateInfo.value = null
+            }
+
+            if (postSystemNotificationIfDue && available) {
+                val lastNotifiedVer = getLastNotifiedVersionCode(context)
+                val lastNotifiedTime = getLastNotifiedTimestamp(context)
+                val shouldNotify = shouldSendUpdateNotification(
+                    installedVersionCode = installedCode,
+                    latestVersionCode = update.latestVersionCode,
+                    lastNotifiedVersion = lastNotifiedVer,
+                    lastNotifiedTimestamp = lastNotifiedTime
+                )
+                if (shouldNotify) {
+                    val posted = TimetableNotificationReceiver.postAppUpdateNotification(context, update)
+                    if (posted) {
+                        recordUpdateNotificationShown(context, update.latestVersionCode)
+                    }
+                }
             }
         } else {
             isUpdateAvailable.value = false

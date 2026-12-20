@@ -21,8 +21,8 @@ The app is distributed as a standalone APK (without Google Play Services or Play
 - **Optional Expiry Dates**: Supports ISO-8601 timestamps (e.g. `2027-01-01T00:00:00Z` or `2027-01-01`). Expired notices are automatically hidden.
 - **Persistent Dismissal**: Notices dismissed with the "Close" or action button are saved locally in `SharedPreferences` and never shown again.
 
-### 3. Developer Panel QA Tools (`dev1`)
-- Protected behind passcode **`dev1`** in the Settings tab.
+### 3. Developer Panel QA Tools (`gemini3.8flash`)
+- Protected behind passcode **`gemini3.8flash`** in the Settings tab.
 - **Live Diagnostics**: Displays installed version code/name, remote fetched version, last fetch status/timestamp, 7-day cooldown countdown timer, and dismissed notices count.
 - **Interactive QA Controls**:
   - 🔄 **"Check Now (Bypass Cooldown)"**: Forces an immediate remote fetch.
@@ -133,7 +133,7 @@ Once pushed, your `app-config.json` is instantly available online at:
 https://raw.githubusercontent.com/<your-username>/<your-repo>/main/app-config.json
 ```
 
-You can set this URL in `DEFAULT_CONFIG_URL` inside `RemoteConfigManager.kt` or paste it directly in the Dev Panel (`dev1`).
+You can set this URL in `DEFAULT_CONFIG_URL` inside `RemoteConfigManager.kt` or paste it directly in the Dev Panel (`gemini3.8flash`).
 
 ### Step 3: Publish a New Release with GitHub Actions (Zero-Manual-Build)
 
@@ -177,6 +177,6 @@ All 14 unit tests cover JSON parsing, version comparison, weekly cooldown suppre
 ```
 
 ### Live Test Configuration
-The app currently points by default to an active live test endpoint (`https://paste.rs/byMiC`) configured with version 2 and notice `notice-001`. You can test the live fetch right away in the app or the Dev Panel (`dev1`).
+The app currently points by default to an active live test endpoint (`https://paste.rs/byMiC`) configured with version 2 and notice `notice-001`. You can test the live fetch right away in the app or the Dev Panel (`gemini3.8flash`).
 
 

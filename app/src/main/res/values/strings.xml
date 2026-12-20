@@ -5,4 +5,7 @@
     <string name="today">Today</string>
     <string name="add_timetable">+ Add Timetable</string>
     <string name="view_full_timetable">View full timetable →</string>
+    <string name="widget_name">Lornshill Timetable</string>
+    <string name="widget_description">Shows your next school period, countdown, and teacher.</string>
 </resources>
+

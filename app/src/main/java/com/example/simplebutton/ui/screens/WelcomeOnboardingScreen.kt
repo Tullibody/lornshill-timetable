@@ -64,7 +64,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.BorderStroke
+import com.example.simplebutton.model.TimetableRepository
 import com.example.simplebutton.model.UserProfile
+import com.example.simplebutton.ui.components.CloudSyncDialog
+import com.example.simplebutton.ui.components.CloudSyncTab
 import com.example.simplebutton.ui.theme.Lexend
 import com.example.simplebutton.ui.theme.LornshillBlueContainer
 import com.example.simplebutton.ui.theme.LornshillButtonGradient
@@ -77,6 +81,7 @@ import com.example.simplebutton.ui.theme.getHouseContentColor
 @Composable
 fun WelcomeOnboardingScreen(
     initialProfile: UserProfile = UserProfile(),
+    repository: TimetableRepository? = null,
     onFinishOnboarding: (UserProfile) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -86,6 +91,11 @@ fun WelcomeOnboardingScreen(
     var selectedYear by remember { mutableStateOf(if (initialProfile.year.isBlank()) "S1" else initialProfile.year) }
     var selectedHouse by remember { mutableStateOf(if (initialProfile.house.isBlank() || initialProfile.house == "Custom") "Devon" else initialProfile.house) }
     var className by remember { mutableStateOf(initialProfile.className) }
+    var syncedAvatarEmoji by remember { mutableStateOf(initialProfile.avatarEmoji) }
+    var syncedAvatarType by remember { mutableStateOf(initialProfile.avatarType) }
+    var syncedAvatarColor by remember { mutableStateOf(initialProfile.avatarColor) }
+    var syncedAvatarDataUrl by remember { mutableStateOf(initialProfile.avatarDataUrl) }
+    var showCloudSyncDialog by remember { mutableStateOf(false) }
 
     var isStartingIntroPlaying by remember { mutableStateOf(true) }
     var isWelcomeTransitionPlaying by remember { mutableStateOf(false) }
@@ -131,8 +141,12 @@ fun WelcomeOnboardingScreen(
             name = name.trim(),
             year = selectedYear,
             house = selectedHouse,
-            className = if (isS1orS2) className.trim() else "",
-            completedOnboarding = true
+            className = className.trim(),
+            completedOnboarding = true,
+            avatarEmoji = syncedAvatarEmoji,
+            avatarType = syncedAvatarType,
+            avatarColor = syncedAvatarColor,
+            avatarDataUrl = syncedAvatarDataUrl
         )
         onFinishOnboarding(profile)
     }
@@ -315,7 +329,7 @@ fun WelcomeOnboardingScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "WELCOME TO LORNSHILL",
+                        text = "Welcome to your Lornshill App",
                         fontFamily = Staatliches,
                         fontSize = 28.sp,
                         color = Color.White,
@@ -530,7 +544,7 @@ fun WelcomeOnboardingScreen(
                                         onValueChange = { className = it },
                                         placeholder = {
                                             Text(
-                                                "e.g. 1C1, 1G2, 2D1",
+                                                UserProfile.getClassNamePlaceholder(selectedYear),
                                                 fontFamily = Lexend,
                                                 fontSize = 14.sp,
                                                 color = colors.textMuted
@@ -615,6 +629,40 @@ fun WelcomeOnboardingScreen(
                                         tint = Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
+                                }
+                            }
+
+                            if (repository != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { showCloudSyncDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.blueContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, colors.accentCobalt.copy(alpha = 0.28f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp, horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Text(
+                                            text = "☁️",
+                                            fontSize = 15.sp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Sync from lornshill.com",
+                                            fontFamily = Lexend,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.accentCobalt
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -726,6 +774,27 @@ fun WelcomeOnboardingScreen(
                         }
                     }
                 }
+            }
+
+            if (showCloudSyncDialog && repository != null) {
+                CloudSyncDialog(
+                    repository = repository,
+                    initialTab = CloudSyncTab.PULL,
+                    markOnboardingComplete = false,
+                    onDismiss = { showCloudSyncDialog = false },
+                    onSyncCompleted = { entry ->
+                        name = entry.name
+                        if (entry.year.isNotBlank()) selectedYear = entry.year
+                        if (entry.house.isNotBlank()) selectedHouse = entry.house
+                        className = entry.className
+                        syncedAvatarEmoji = if (entry.avatarType == "emoji") entry.avatar else ""
+                        syncedAvatarType = entry.avatarType
+                        syncedAvatarColor = entry.avatarColor
+                        syncedAvatarDataUrl = if (entry.avatarType == "custom" && entry.avatar.startsWith("data:image")) entry.avatar else ""
+                        showCloudSyncDialog = false
+                        isWelcomeTransitionPlaying = true
+                    }
+                )
             }
         }
     }

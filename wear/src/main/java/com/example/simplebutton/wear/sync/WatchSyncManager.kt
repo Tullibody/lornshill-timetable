@@ -75,7 +75,11 @@ object WatchSyncManager {
         val timetableJson = map.getString(TimetableSyncContract.KEY_TIMETABLE_JSON) ?: return
         val profileJson = map.getString(TimetableSyncContract.KEY_PROFILE_JSON)
         val timestamp = map.getLong(TimetableSyncContract.KEY_TIMESTAMP, System.currentTimeMillis())
+        val offSchoolMode = map.getBoolean(TimetableSyncContract.KEY_OFF_SCHOOL_MODE, false)
+        val vicinityCheckEnabled = map.getBoolean(TimetableSyncContract.KEY_VICINITY_CHECK_ENABLED, false)
 
         repository.saveFromJson(timetableJson, profileJson, timestamp)
+        repository.setOffSchoolMode(offSchoolMode)
+        repository.setVicinityCheckEnabled(vicinityCheckEnabled)
     }
 }

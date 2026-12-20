@@ -90,7 +90,7 @@ The app includes a built-in Developer Panel with full diagnostic readouts and ma
 ### Step-by-Step QA Workflow:
 1. **Access Dev Panel**: Go to the **Settings** tab, scroll to the bottom, tap **Developer Panel**, and enter passcode:
    ```
-   dev1
+   gemini3.8flash
    ```
 2. **Review Live Diagnostics**:
    - **Installed Version**: Shows your running build (`versionCode: 1`, `versionName: 1.0`).

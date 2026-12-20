@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -54,13 +55,17 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import com.example.simplebutton.notifications.AppLifecycleTracker
+import com.example.simplebutton.notifications.SchoolGeofenceManager
+import com.example.simplebutton.notifications.SchoolVicinityChecker
 import com.example.simplebutton.notifications.TimetableNotificationReceiver
 import com.example.simplebutton.notifications.TimetableNotificationScheduler
+import com.example.simplebutton.widget.TimetableWidgetProvider
 import com.example.simplebutton.model.FacultyDatabase
 import com.example.simplebutton.model.TimetablePeriod
 import com.example.simplebutton.model.TimetableRepository
 import com.example.simplebutton.ui.components.OnboardingTourOverlay
 import com.example.simplebutton.ui.components.TourStep
+import com.example.simplebutton.remote.AppUpdateInfo
 import com.example.simplebutton.remote.RemoteConfigManager
 import com.example.simplebutton.ui.screens.AppUpdateDialog
 import com.example.simplebutton.ui.screens.DevPanelScreen
@@ -98,6 +103,11 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_TARGET_TAB = "EXTRA_TARGET_TAB"
+        const val EXTRA_SHOW_UPDATE_DIALOG = "EXTRA_SHOW_UPDATE_DIALOG"
+        const val EXTRA_UPDATE_VERSION_CODE = "EXTRA_UPDATE_VERSION_CODE"
+        const val EXTRA_UPDATE_VERSION_NAME = "EXTRA_UPDATE_VERSION_NAME"
+        const val EXTRA_UPDATE_APK_URL = "EXTRA_UPDATE_APK_URL"
+        const val EXTRA_UPDATE_WHATS_NEW = "EXTRA_UPDATE_WHATS_NEW"
     }
 
     private lateinit var repository: TimetableRepository
@@ -139,6 +149,7 @@ class MainActivity : ComponentActivity() {
         if (repository.notificationsEnabled.value) {
             TimetableNotificationScheduler.scheduleAll(applicationContext, repository)
         }
+        SchoolGeofenceManager.syncGeofenceRegistration(applicationContext, repository)
 
         checkNotificationIntent(intent)
 
@@ -184,6 +195,34 @@ class MainActivity : ComponentActivity() {
         NotificationManagerCompat.from(this).cancel(TimetableNotificationReceiver.NOTIFICATION_ID_PERIOD)
     }
 
+    override fun onResume() {
+        super.onResume()
+        repository.refreshOffSchoolAndVicinityState()
+        TimetableWidgetProvider.updateAllWidgets(applicationContext)
+        SchoolGeofenceManager.syncGeofenceRegistration(applicationContext, repository, force = false)
+
+        if (repository.schoolVicinityCheckEnabled.value) {
+            lifecycleScope.launch {
+                val check = SchoolVicinityChecker.checkIsAtSchool(applicationContext, repository, isBackgroundCheck = false)
+                when (check.result) {
+                    SchoolVicinityChecker.VicinityResult.WITHIN_VICINITY -> {
+                        val wasAutoOffOrPrompt = repository.autoOffSchoolActive.value || repository.pendingAttendancePrompt.value
+                        repository.recordVicinityObservation(true, (check.distanceMeters ?: 0.0).toFloat(), source = check.source)
+                        if (wasAutoOffOrPrompt) {
+                            MobileWearableSyncManager.syncTimetableToWatches(applicationContext, repository)
+                        }
+                    }
+                    SchoolVicinityChecker.VicinityResult.OUTSIDE_VICINITY -> {
+                        repository.recordVicinityObservation(false, (check.distanceMeters ?: 0.0).toFloat(), source = check.source)
+                    }
+                    SchoolVicinityChecker.VicinityResult.LOCATION_UNAVAILABLE -> {
+                        repository.recordVicinityUnavailable(check.source)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         AppLifecycleTracker.isAppInForeground = false
@@ -202,6 +241,26 @@ class MainActivity : ComponentActivity() {
                 requestedTab.value = AppTab.valueOf(targetTabName)
             } catch (_: Exception) {}
             intent.removeExtra(EXTRA_TARGET_TAB)
+        }
+
+        if (intent?.getBooleanExtra(EXTRA_SHOW_UPDATE_DIALOG, false) == true) {
+            val vCode = intent.getLongExtra(EXTRA_UPDATE_VERSION_CODE, 0L)
+            val vName = intent.getStringExtra(EXTRA_UPDATE_VERSION_NAME).orEmpty()
+            val apkUrl = intent.getStringExtra(EXTRA_UPDATE_APK_URL).orEmpty()
+            val whatsNew = intent.getStringExtra(EXTRA_UPDATE_WHATS_NEW).orEmpty()
+            if (vCode > 0L || vName.isNotBlank() || apkUrl.isNotBlank()) {
+                RemoteConfigManager.activeUpdateInfo.value = AppUpdateInfo(
+                    latestVersionCode = vCode,
+                    latestVersionName = vName,
+                    apkUrl = apkUrl,
+                    whatsNew = whatsNew
+                )
+            }
+            intent.removeExtra(EXTRA_SHOW_UPDATE_DIALOG)
+            intent.removeExtra(EXTRA_UPDATE_VERSION_CODE)
+            intent.removeExtra(EXTRA_UPDATE_VERSION_NAME)
+            intent.removeExtra(EXTRA_UPDATE_APK_URL)
+            intent.removeExtra(EXTRA_UPDATE_WHATS_NEW)
         }
 
         if (intent?.getBooleanExtra(EXTRA_SHOW_NOTIFICATION_POPUP, false) == true) {
@@ -361,12 +420,19 @@ fun MainAppContainer(
         ) {
             // Screen switching
             if (inDevPanel) {
+                BackHandler {
+                    inDevPanel = false
+                    currentTab = AppTab.SETTINGS
+                }
                 DevPanelScreen(
                     repository = repository,
                     onTestNotification = onSendTestNotification,
                     onTestBriefNotification = onSendTestBrief,
                     onSimulateInAppPopup = { internalPopupTrigger = true },
-                    onBack = { inDevPanel = false }
+                    onBack = {
+                        inDevPanel = false
+                        currentTab = AppTab.SETTINGS
+                    }
                 )
             } else {
                 when (currentTab) {
@@ -499,10 +565,12 @@ fun MainAppContainer(
             if (!repository.userProfile.value.completedOnboarding) {
                 WelcomeOnboardingScreen(
                     initialProfile = repository.userProfile.value,
+                    repository = repository,
                     onFinishOnboarding = { newProfile ->
                         repository.saveUserProfile(newProfile)
                         TimetableNotificationScheduler.scheduleAll(activity, repository)
                         MobileWearableSyncManager.syncAsync(activity, repository)
+                        TimetableWidgetProvider.updateAllWidgets(activity)
                         currentTab = AppTab.HOME
                         tourStep = TourStep.VIEW_FULL
                         showOnboardingTour = true

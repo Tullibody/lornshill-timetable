@@ -1,5 +1,6 @@
 package com.example.simplebutton.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,6 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.simplebutton.model.TimetableRepository
+import com.example.simplebutton.notifications.SchoolVicinityChecker
+import com.example.simplebutton.notifications.TimetableNotificationReceiver
+import com.example.simplebutton.wear.MobileWearableSyncManager
 import com.example.simplebutton.ui.theme.Lexend
 import com.example.simplebutton.ui.theme.LornshillBlueContainer
 import com.example.simplebutton.ui.theme.LornshillButtonGradient
@@ -110,6 +114,16 @@ fun DevPanelScreen(
     var isCheckingRemote by remember { mutableStateOf(false) }
     var cooldownResetMsg by remember { mutableStateOf(false) }
     var notifClearedMsg by remember { mutableStateOf(false) }
+
+    BackHandler {
+        when {
+            showPresetDialog -> showPresetDialog = false
+            showConfigUrlDialog -> showConfigUrlDialog = false
+            previewUpdateInfo != null -> previewUpdateInfo = null
+            previewNotification != null -> previewNotification = null
+            else -> onBack()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -525,6 +539,36 @@ fun DevPanelScreen(
                                 )
                             }
 
+                            // 2b. Test Update Available System Notification
+                            OutlinedButton(
+                                onClick = {
+                                    val info = remoteUpdate ?: AppUpdateInfo(
+                                        latestVersionCode = RemoteConfigManager.getInstalledVersionCode(context) + 1L,
+                                        latestVersionName = "0.7",
+                                        apkUrl = "https://github.com/Tullibody/lornshill-timetable/releases/latest/download/LornshillTimetable.apk",
+                                        whatsNew = "Added School Vicinity pre-check flow, Out Of School notifications, and update alerts."
+                                    )
+                                    val posted = TimetableNotificationReceiver.postAppUpdateNotification(context, info)
+                                    Toast.makeText(
+                                        context,
+                                        if (posted) "Update notification dispatched!" else "Enable notification permission to preview",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = "Preview Update System Notification",
+                                    fontFamily = Lexend,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.accentCobalt
+                                )
+                            }
+
                             // 3. Test Custom Notification Popup (Standard)
                             OutlinedButton(
                                 onClick = {
@@ -600,7 +644,7 @@ fun DevPanelScreen(
 
                             if (cooldownResetMsg) {
                                 Text(
-                                    text = "Cooldown cleared! Update popup can now show on next app launch.",
+                                    text = "Cooldown cleared! Update popup & notification can show again.",
                                     fontFamily = Lexend,
                                     fontSize = 11.5.sp,
                                     color = LornshillSuccess,
@@ -810,6 +854,216 @@ fun DevPanelScreen(
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                    }
+                }
+            }
+
+            // Location & Off School Mode QA Simulation Section
+            Column {
+                Text(
+                    text = "LOCATION & OFF SCHOOL MODE QA",
+                    fontFamily = Staatliches,
+                    fontSize = 14.sp,
+                    color = LornshillTextMuted,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                )
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.cardBg),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFD1FAE5)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(text = "📍", fontSize = 20.sp)
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "School Vicinity & Off School QA",
+                                    fontFamily = Lexend,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "Simulate coordinates for pre-class smart checker",
+                                    fontFamily = Lexend,
+                                    fontSize = 12.sp,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = colors.cardSecondaryBg)
+
+                        // Status Info
+                        val simLoc = repository.simulatedLocation.value
+                        val offSchool = repository.offSchoolModeEnabled.value
+                        val vicinityEnabled = repository.schoolVicinityCheckEnabled.value
+                        val autoOffSchool = repository.autoOffSchoolActive.value
+                        val autoOffDate = repository.autoOffSchoolDate.value
+                        val pendingPrompt = repository.pendingAttendancePrompt.value
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.cardSecondaryBg)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Off School Mode (Manual): ${if (offSchool) "ACTIVE (Paused)" else "INACTIVE"}",
+                                fontFamily = Lexend,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (offSchool) Color(0xFFDC2626) else colors.textPrimary
+                            )
+                            Text(
+                                text = "Vicinity Checker: ${if (vicinityEnabled) "ENABLED" else "DISABLED"}",
+                                fontFamily = Lexend,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (vicinityEnabled) Color(0xFF059669) else colors.textSecondary
+                            )
+                            Text(
+                                text = "Auto-Disabled by Location: ${if (autoOffSchool) "YES (${autoOffDate.ifBlank { "Today" }})" else "NO"}",
+                                fontFamily = Lexend,
+                                fontSize = 12.sp,
+                                color = if (autoOffSchool) Color(0xFFD97706) else colors.textSecondary
+                            )
+                            Text(
+                                text = "Pending P1 Prompt: ${if (pendingPrompt) "YES (Showing on Home)" else "NO"}",
+                                fontFamily = Lexend,
+                                fontSize = 12.sp,
+                                color = if (pendingPrompt) colors.accentCobalt else colors.textSecondary
+                            )
+                            Text(
+                                text = "Background Perm: ${if (SchoolVicinityChecker.hasBackgroundLocationPermission(context)) "GRANTED" else "MISSING"} · Source: ${repository.lastVicinityCheckSource.value.ifBlank { "None" }}",
+                                fontFamily = Lexend,
+                                fontSize = 11.5.sp,
+                                color = colors.textSecondary
+                            )
+                            Text(
+                                text = "Simulated Location: ${
+                                    if (simLoc != null) "Lat ${simLoc.first}, Lng ${simLoc.second}" else "Real GPS (None)"
+                                }",
+                                fontFamily = Lexend,
+                                fontSize = 12.sp,
+                                color = colors.accentCobalt
+                            )
+                        }
+
+                        // Simulation Buttons
+                        SimTimeButton(
+                            label = "Simulate Location: At Lornshill Academy",
+                            onClick = {
+                                repository.setSimulatedLocation(
+                                    SchoolVicinityChecker.SCHOOL_LATITUDE,
+                                    SchoolVicinityChecker.SCHOOL_LONGITUDE
+                                )
+                                Toast.makeText(context, "Location set: At Lornshill Academy", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+
+                        SimTimeButton(
+                            label = "Simulate Location: Away From School (Stirling)",
+                            onClick = {
+                                repository.setSimulatedLocation(56.1165, -3.9369)
+                                Toast.makeText(context, "Location set: Away from school (Stirling)", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+
+                        SimTimeButton(
+                            label = "Reset Location Simulation",
+                            onClick = {
+                                repository.setSimulatedLocation(null, null)
+                                Toast.makeText(context, "Location simulation cleared", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val check = SchoolVicinityChecker.checkIsAtSchool(context, repository)
+                                    val dist = check.distanceMeters ?: 0.0
+                                    val msg = when (check.result) {
+                                        SchoolVicinityChecker.VicinityResult.WITHIN_VICINITY -> {
+                                            repository.recordVicinityCheckResult(true, dist.toFloat(), source = check.source)
+                                            "At school (${dist.toInt()}m, ${check.source}) · Notifications ACTIVE"
+                                        }
+                                        SchoolVicinityChecker.VicinityResult.OUTSIDE_VICINITY -> {
+                                            repository.recordVicinityCheckResult(false, dist.toFloat(), source = check.source)
+                                            "Away from school (${dist.toInt()}m, ${check.source}) · Notifications AUTO-DISABLED"
+                                        }
+                                        SchoolVicinityChecker.VicinityResult.LOCATION_UNAVAILABLE -> {
+                                            repository.recordVicinityUnavailable(check.source)
+                                            "Location unavailable (${check.source})"
+                                        }
+                                    }
+                                    MobileWearableSyncManager.syncAsync(context, repository)
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Run Smart Vicinity Check Now",
+                                fontFamily = Lexend,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.accentCobalt
+                            )
+                        }
+
+                        SimTimeButton(
+                            label = "Test P1 'Are you going to school?' Prompt + Notification",
+                            onClick = {
+                                repository.setOffSchoolModeEnabled(false)
+                                repository.setAutoOffSchoolActive(false)
+                                repository.triggerAttendancePrompt()
+                                TimetableNotificationReceiver.postAttendancePromptNotification(context)
+                                Toast.makeText(context, "P1 prompt triggered — check Home tab & notifications", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+
+                        SimTimeButton(
+                            label = "Test Day 1 'Out Of School Mode' Notification",
+                            onClick = {
+                                repository.enterAutoOutOfSchoolMode()
+                                TimetableNotificationReceiver.postOutOfSchoolModeNotification(context)
+                                MobileWearableSyncManager.syncAsync(context, repository)
+                                Toast.makeText(context, "Day 1 Out Of School Mode notification sent", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+
+                        SimTimeButton(
+                            label = "Test Day 2 'We won't send you notifications' Notice",
+                            onClick = {
+                                repository.escalateToManualOffSchoolMode()
+                                TimetableNotificationReceiver.postPermanentOffSchoolNotification(context)
+                                MobileWearableSyncManager.syncAsync(context, repository)
+                                Toast.makeText(context, "Day 2 locked Off School Mode notification sent", Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
             }
@@ -1215,7 +1469,7 @@ fun DevPanelScreen(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             Text(
-                                text = "• Full 31-period CfE schedule (Mon 7, Tue–Fri 6)\n• Core P.E: Mr. Green (Mon P4), Mr Hillis (Fri P5)\n• Administration & IT (Ms McCulloch), Practical Woodworking (Mr Watson)\n• Physics (Mr Munro-Faure), Mathematics (Mrs Young)\n• Graphic Communication (Mr Imlay), English (Mr Ryder)\n• Geography (Mrs Lawrence & Mr Ross), Personal & Social Education (Mrs Dixon)",
+                                text = "• Full 31-period CfE schedule (Mon 7, Tue–Fri 6)\n• Core P.E: Mr. Green (Mon P4), Mr Hillis (Fri P5)\n• Administration & IT (Ms McCulloch), Chemistry (Mr Thomas)\n• Physics (Mr Munro-Faure), Mathematics (Mrs Young)\n• Graphic Communication (Mr Imlay), English (Mr Ryder)\n• Geography (Mrs Lawrence & Mr Ross), Personal & Social Education (Mrs Dixon)",
                                 fontFamily = Lexend,
                                 fontSize = 11.sp,
                                 color = colors.textSecondary,

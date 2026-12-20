@@ -3,8 +3,10 @@ package com.example.simplebutton.wear.data
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.wear.tiles.TileService
 import com.example.simplebutton.model.PeriodCountdownStatus
 import com.example.simplebutton.model.PeriodState
+import com.example.simplebutton.model.PrecisePeriodCountdownStatus
 import com.example.simplebutton.model.SchoolSchedule
 import com.example.simplebutton.model.TimetablePeriod
 import com.example.simplebutton.model.UserProfile
@@ -14,9 +16,26 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 
-class WatchTimetableRepository(context: Context? = null) {
+class WatchTimetableRepository(private val context: Context? = null) {
 
     private val prefs = context?.getSharedPreferences("lornshill_watch_prefs", Context.MODE_PRIVATE)
+    private val backupFile = context?.let { java.io.File(it.filesDir, "saved_timetable.json") }
+
+    private fun writeBackupFile(json: String) {
+        try {
+            backupFile?.writeText(json)
+        } catch (_: Exception) {
+            // Ignore file write errors
+        }
+    }
+
+    private fun readBackupFile(): String? {
+        return try {
+            backupFile?.takeIf { it.exists() }?.readText()
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     // Observable periods list for Compose UI
     val periods = mutableStateListOf<TimetablePeriod>()
@@ -39,6 +58,24 @@ class WatchTimetableRepository(context: Context? = null) {
     // Last sync timestamp (epoch millis)
     val lastSyncTime = mutableStateOf(prefs?.getLong("last_sync_timestamp", 0L) ?: 0L)
 
+    // Phone-synced Off School Mode state
+    val isOffSchoolMode = mutableStateOf(prefs?.getBoolean("off_school_mode", false) ?: false)
+
+    // Phone-synced Vicinity Check state
+    val isVicinityCheckEnabled = mutableStateOf(prefs?.getBoolean("vicinity_check_enabled", false) ?: false)
+
+    fun setOffSchoolMode(enabled: Boolean) {
+        isOffSchoolMode.value = enabled
+        prefs?.edit()?.putBoolean("off_school_mode", enabled)?.apply()
+        requestTileUpdate()
+    }
+
+    fun setVicinityCheckEnabled(enabled: Boolean) {
+        isVicinityCheckEnabled.value = enabled
+        prefs?.edit()?.putBoolean("vicinity_check_enabled", enabled)?.apply()
+        requestTileUpdate()
+    }
+
     val hasTimetable: Boolean
         get() = periods.any { it.isAssigned }
 
@@ -47,12 +84,14 @@ class WatchTimetableRepository(context: Context? = null) {
     }
 
     private fun loadSavedPeriods() {
-        val savedJson = prefs?.getString("saved_periods_json", null)
+        val savedJson = prefs?.getString("saved_periods_json", null) ?: readBackupFile()
         if (!savedJson.isNullOrBlank()) {
             val loaded = TimetableSyncContract.jsonToPeriods(savedJson)
             if (loaded.isNotEmpty()) {
                 periods.clear()
                 periods.addAll(loaded.sortedWith(compareBy({ it.dayOfWeek }, { it.periodIndex })))
+                prefs?.edit()?.putString("saved_periods_json", savedJson)?.apply()
+                writeBackupFile(savedJson)
                 return
             }
         }
@@ -79,7 +118,7 @@ class WatchTimetableRepository(context: Context? = null) {
                                     periodIndex = pIdx,
                                     subject = parts[3],
                                     teacher = parts.getOrNull(4) ?: "",
-                                    room = parts.getOrNull(5) ?: "",
+                                    room = "",
                                     startTime = stdTimes.first,
                                     endTime = stdTimes.second
                                 )
@@ -95,19 +134,25 @@ class WatchTimetableRepository(context: Context? = null) {
             }
         }
 
-        // Default initial state: empty unassigned slots
-        val emptySlots = SchoolSchedule.createAllWeeklySlots()
-        periods.clear()
-        periods.addAll(emptySlots)
+        // Default initial state: load offline preset on watch if context is present
+        if (context != null) {
+            val initialPreset = createJaydenPreset()
+            savePeriodsList(initialPreset)
+        } else {
+            val emptySlots = SchoolSchedule.createAllWeeklySlots()
+            periods.clear()
+            periods.addAll(emptySlots)
+        }
     }
 
     fun saveFromJson(timetableJson: String, profileJson: String? = null, timestamp: Long = System.currentTimeMillis()) {
         val parsedPeriods = TimetableSyncContract.jsonToPeriods(timetableJson)
         if (parsedPeriods.isNotEmpty()) {
             periods.clear()
-            periods.addAll(parsedPeriods.sortedWith(compareBy({ it.dayOfWeek }, { it.periodIndex })))
+            periods.addAll(parsedPeriods.map { it.copy(room = "") }.sortedWith(compareBy({ it.dayOfWeek }, { it.periodIndex })))
 
             prefs?.edit()?.putString("saved_periods_json", timetableJson)?.apply()
+            writeBackupFile(timetableJson)
         }
 
         if (!profileJson.isNullOrBlank()) {
@@ -125,6 +170,7 @@ class WatchTimetableRepository(context: Context? = null) {
 
         lastSyncTime.value = timestamp
         prefs?.edit()?.putLong("last_sync_timestamp", timestamp)?.apply()
+        requestTileUpdate()
     }
 
     fun savePeriodsList(list: List<TimetablePeriod>) {
@@ -132,6 +178,8 @@ class WatchTimetableRepository(context: Context? = null) {
         periods.addAll(list)
         val json = TimetableSyncContract.periodsToJson(list)
         prefs?.edit()?.putString("saved_periods_json", json)?.apply()
+        writeBackupFile(json)
+        requestTileUpdate()
     }
 
     fun saveUserProfile(profile: UserProfile) {
@@ -151,6 +199,8 @@ class WatchTimetableRepository(context: Context? = null) {
         periods.clear()
         periods.addAll(emptySlots)
         prefs?.edit()?.remove("saved_periods_json")?.remove("saved_periods_data")?.apply()
+        try { backupFile?.delete() } catch (_: Exception) {}
+        requestTileUpdate()
     }
 
     // Standalone preset loaders for offline use
@@ -200,21 +250,31 @@ class WatchTimetableRepository(context: Context? = null) {
         if (todayPeriods.isEmpty()) return Pair(null, null)
 
         val current = todayPeriods.firstOrNull {
-            !it.startTime.isAfter(currentTime) && currentTime.isBefore(it.endTime)
+            !it.bellStartTime.isAfter(currentTime) && currentTime.isBefore(it.bellEndTime)
         }
 
         val next = if (current != null) {
-            todayPeriods.firstOrNull { it.startTime.isAfter(current.startTime) && !it.startTime.isBefore(currentTime) }
+            todayPeriods.firstOrNull { it.bellStartTime.isAfter(current.bellStartTime) && !it.bellStartTime.isBefore(currentTime) }
         } else {
-            todayPeriods.firstOrNull { it.startTime.isAfter(currentTime) }
+            todayPeriods.firstOrNull { it.bellStartTime.isAfter(currentTime) }
         }
 
         return Pair(current, next)
     }
 
+    fun requestTileUpdate(ctx: Context? = context) {
+        val targetContext = ctx ?: context ?: return
+        try {
+            TileService.getUpdater(targetContext)
+                .requestUpdate(com.example.simplebutton.wear.tile.LornshillTileService::class.java)
+        } catch (_: Exception) {
+            // Handled safely
+        }
+    }
+
     fun getCountdownStatus(period: TimetablePeriod, currentTime: LocalTime = getEffectiveTime()): PeriodCountdownStatus {
-        if (!period.startTime.isAfter(currentTime) && currentTime.isBefore(period.endTime)) {
-            val remaining = Duration.between(currentTime, period.endTime).toMinutes().coerceAtLeast(1)
+        if (!period.bellStartTime.isAfter(currentTime) && currentTime.isBefore(period.bellEndTime)) {
+            val remaining = Duration.between(currentTime, period.bellEndTime).toMinutes().coerceAtLeast(1)
             return PeriodCountdownStatus(
                 state = PeriodState.IN_PROGRESS,
                 minutesDiff = remaining,
@@ -222,8 +282,8 @@ class WatchTimetableRepository(context: Context? = null) {
             )
         }
 
-        if (currentTime.isBefore(period.startTime)) {
-            val minutesUntil = Duration.between(currentTime, period.startTime).toMinutes()
+        if (currentTime.isBefore(period.bellStartTime)) {
+            val minutesUntil = Duration.between(currentTime, period.bellStartTime).toMinutes()
             return when {
                 minutesUntil <= 0 -> PeriodCountdownStatus(PeriodState.STARTING_NOW, 0, "Now")
                 minutesUntil == 1L -> PeriodCountdownStatus(PeriodState.UPCOMING, 1, "In 1m")
@@ -238,6 +298,92 @@ class WatchTimetableRepository(context: Context? = null) {
         }
 
         return PeriodCountdownStatus(PeriodState.PASSED, 0, "Done")
+    }
+
+    fun getPreciseCountdownStatus(
+        period: TimetablePeriod,
+        currentTime: LocalTime = getEffectiveTime()
+    ): PrecisePeriodCountdownStatus {
+        if (!period.bellStartTime.isAfter(currentTime) && currentTime.isBefore(period.bellEndTime)) {
+            val totalSecs = Duration.between(period.bellStartTime, period.bellEndTime).seconds.coerceAtLeast(1)
+            val elapsedSecs = Duration.between(period.bellStartTime, currentTime).seconds.coerceIn(0, totalSecs)
+            val remainingSecs = Duration.between(currentTime, period.bellEndTime).seconds.coerceAtLeast(0)
+            val fraction = (elapsedSecs.toFloat() / totalSecs.toFloat()).coerceIn(0f, 1f)
+            val mins = remainingSecs / 60
+            val secs = remainingSecs % 60
+            val badge = "${mins.coerceAtLeast(1)}m left"
+            val badgeSecs = String.format("%02d:%02d left", mins, secs)
+            return PrecisePeriodCountdownStatus(
+                state = PeriodState.IN_PROGRESS,
+                totalSecondsDiff = remainingSecs,
+                minutes = mins,
+                seconds = secs,
+                badgeText = badge,
+                badgeTextWithSeconds = badgeSecs,
+                progressFraction = fraction
+            )
+        }
+
+        if (currentTime.isBefore(period.bellStartTime)) {
+            val untilSecs = Duration.between(currentTime, period.bellStartTime).seconds.coerceAtLeast(0)
+            val mins = untilSecs / 60
+            val secs = untilSecs % 60
+            return when {
+                untilSecs <= 0 -> PrecisePeriodCountdownStatus(
+                    state = PeriodState.STARTING_NOW,
+                    totalSecondsDiff = 0,
+                    minutes = 0,
+                    seconds = 0,
+                    badgeText = "Now",
+                    badgeTextWithSeconds = "Starting Now",
+                    progressFraction = 0f
+                )
+                untilSecs < 60 -> PrecisePeriodCountdownStatus(
+                    state = PeriodState.STARTING_NOW,
+                    totalSecondsDiff = untilSecs,
+                    minutes = 0,
+                    seconds = secs,
+                    badgeText = "Now",
+                    badgeTextWithSeconds = String.format("Starts in 00:%02d", secs),
+                    progressFraction = 0f
+                )
+                untilSecs < 3600 -> PrecisePeriodCountdownStatus(
+                    state = PeriodState.UPCOMING,
+                    totalSecondsDiff = untilSecs,
+                    minutes = mins,
+                    seconds = secs,
+                    badgeText = "In ${mins}m",
+                    badgeTextWithSeconds = String.format("Starts in %02d:%02d", mins, secs),
+                    progressFraction = 0f
+                )
+                else -> {
+                    val hours = untilSecs / 3600
+                    val remMins = (untilSecs % 3600) / 60
+                    val remSecs = untilSecs % 60
+                    val badge = if (remMins == 0L) "In ${hours}h" else "In ${hours}h ${remMins}m"
+                    val badgeSecs = String.format("Starts in %dh %02dm %02ds", hours, remMins, remSecs)
+                    PrecisePeriodCountdownStatus(
+                        state = PeriodState.UPCOMING,
+                        totalSecondsDiff = untilSecs,
+                        minutes = mins,
+                        seconds = secs,
+                        badgeText = badge,
+                        badgeTextWithSeconds = badgeSecs,
+                        progressFraction = 0f
+                    )
+                }
+            }
+        }
+
+        return PrecisePeriodCountdownStatus(
+            state = PeriodState.PASSED,
+            totalSecondsDiff = 0,
+            minutes = 0,
+            seconds = 0,
+            badgeText = "Done",
+            badgeTextWithSeconds = "Class Ended",
+            progressFraction = 1f
+        )
     }
 
     companion object {
@@ -301,7 +447,7 @@ class WatchTimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -368,7 +514,7 @@ class WatchTimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -435,7 +581,7 @@ class WatchTimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -452,7 +598,7 @@ class WatchTimetableRepository(context: Context? = null) {
                 val subjects = when (day) {
                     DayOfWeek.MONDAY -> listOf(
                         Triple("Graphic Comm", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodwork", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Core P.E", "Mr Green", "Games Hall"),
                         Triple("Physics", "Mr Munro-Faure", "Lab 1"),
@@ -464,7 +610,7 @@ class WatchTimetableRepository(context: Context? = null) {
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Geography", "Mrs Lawrence", "Room 8"),
                         Triple("Graphic Comm", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodwork", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15")
                     )
                     DayOfWeek.WEDNESDAY -> listOf(
@@ -480,13 +626,13 @@ class WatchTimetableRepository(context: Context? = null) {
                         Triple("Physics", "Mr Munro-Faure", "Lab 1"),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Graphic Comm", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodwork", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15")
                     )
                     DayOfWeek.FRIDAY -> listOf(
                         Triple("Geography", "Mrs Lawrence", "Room 8"),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
-                        Triple("Practical Woodwork", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15"),
                         Triple("Core P.E", "Mr Hillis", "Games Hall"),
                         Triple("Graphic Comm", "Mr Imlay", "Graphic Studio")
@@ -502,7 +648,7 @@ class WatchTimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )

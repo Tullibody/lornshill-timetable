@@ -16,8 +16,13 @@ data class DailyBriefSummary(
     val dayStartTime: LocalTime?,
     val dayEndTime: LocalTime?,
     val headline: String,
-    val bulletPoints: List<String>
-)
+    val bulletPoints: List<String>,
+    val hasPeCore: Boolean = false,
+    val peCoreDetail: String? = null
+) {
+    val hasCore: Boolean
+        get() = hasMaths || hasEnglish || hasPeCore
+}
 
 object DailyBriefManager {
 
@@ -48,7 +53,9 @@ object DailyBriefManager {
                 dayStartTime = null,
                 dayEndTime = null,
                 headline = "No classes scheduled today! Enjoy your day off.",
-                bulletPoints = listOf("No scheduled periods for today.", "Standard school uniform if attending campus.")
+                bulletPoints = listOf("No scheduled periods for today.", "Standard school uniform if attending campus."),
+                hasPeCore = false,
+                peCoreDetail = null
             )
         }
 
@@ -67,7 +74,7 @@ object DailyBriefManager {
             "No P.E. today — regular school uniform"
         }
 
-        // 2. Maths & English
+        // 2. Core Subjects (Maths, English, PE Core)
         val mathsLessons = lessons.filter {
             val sub = it.subject.lowercase()
             sub.contains("math") || sub.contains("numeracy")
@@ -75,6 +82,13 @@ object DailyBriefManager {
         val englishLessons = lessons.filter {
             val sub = it.subject.lowercase()
             sub.contains("english") || sub.contains("literacy")
+        }
+        val peCoreLessons = lessons.filter {
+            val sub = it.subject.lowercase().trim()
+            val tokens = sub.split(Regex("[^a-zA-Z0-9]+")).filter { t -> t.isNotBlank() }
+            val hasPe = tokens.contains("pe") || sub.contains("p.e") || sub.contains("physical education")
+            val hasCore = tokens.contains("core")
+            hasPe && hasCore
         }
 
         val mathsDetail = if (mathsLessons.isNotEmpty()) {
@@ -87,6 +101,12 @@ object DailyBriefManager {
             val pStr = englishLessons.map { "P${it.periodIndex}" }.joinToString(", ")
             val teacher = englishLessons.first().teacher.ifBlank { "" }
             if (teacher.isNotBlank()) "English ($pStr with $teacher)" else "English ($pStr)"
+        } else null
+
+        val peCoreDetail = if (peCoreLessons.isNotEmpty()) {
+            val pStr = peCoreLessons.map { "P${it.periodIndex}" }.joinToString(", ")
+            val teacher = peCoreLessons.first().teacher.ifBlank { "" }
+            if (teacher.isNotBlank()) "PE Core ($pStr with $teacher)" else "PE Core ($pStr)"
         } else null
 
         // 3. Double periods detection (must be non-blank and consecutive periods)
@@ -122,14 +142,22 @@ object DailyBriefManager {
             bullets.add("👔 $peDetail")
         }
 
-        if (mathsDetail != null && englishDetail != null) {
-            bullets.add("📚 You have both $mathsDetail and $englishDetail today.")
+        val coreDetails = listOfNotNull(mathsDetail, englishDetail, peCoreDetail)
+        if (coreDetails.size >= 2) {
+            val joined = if (coreDetails.size == 2) {
+                "both ${coreDetails[0]} and ${coreDetails[1]}"
+            } else {
+                "${coreDetails.dropLast(1).joinToString(", ")}, and ${coreDetails.last()}"
+            }
+            bullets.add("📚 You have $joined today.")
         } else if (mathsDetail != null) {
             bullets.add("📐 $mathsDetail today.")
         } else if (englishDetail != null) {
             bullets.add("📖 $englishDetail today.")
+        } else if (peCoreDetail != null) {
+            bullets.add("🏃 $peCoreDetail today.")
         } else {
-            bullets.add("✨ Neither Maths nor English scheduled today.")
+            bullets.add("✨ No core subjects scheduled today.")
         }
 
         if (doublesList.isNotEmpty()) {
@@ -159,7 +187,9 @@ object DailyBriefManager {
             dayStartTime = dayStart,
             dayEndTime = dayEnd,
             headline = headline,
-            bulletPoints = bullets
+            bulletPoints = bullets,
+            hasPeCore = peCoreLessons.isNotEmpty(),
+            peCoreDetail = peCoreDetail
         )
     }
 }

@@ -5,7 +5,11 @@ data class UserProfile(
     val year: String = "S1",
     val house: String = "Devon",
     val className: String = "",
-    val completedOnboarding: Boolean = false
+    val completedOnboarding: Boolean = false,
+    val avatarEmoji: String = "",
+    val avatarType: String = "initials",
+    val avatarColor: String = "",
+    val avatarDataUrl: String = ""
 ) {
     val displayName: String
         get() = name.ifBlank { "Student" }
@@ -24,5 +28,9 @@ data class UserProfile(
     companion object {
         val YEARS = listOf("S1", "S2", "S3", "S4", "S5", "S6")
         val HOUSES = listOf("Devon", "Forebraes", "Grange", "Ochil")
+
+        fun getClassNamePlaceholder(year: String): String {
+            return if (year == "S2") "e.g. 2O2, 2D1" else "e.g. 1O2, 1D1"
+        }
     }
 }

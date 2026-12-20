@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <application
         android:allowBackup="true"
@@ -37,9 +40,33 @@
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="com.example.simplebutton.ACTION_TRIGGER_PERIOD" />
+                <action android:name="com.example.simplebutton.ACTION_VICINITY_PRECHECK" />
                 <action android:name="com.example.simplebutton.ACTION_DISMISS_PERIOD" />
                 <action android:name="com.example.simplebutton.ACTION_TRIGGER_BRIEF" />
+                <action android:name="com.example.simplebutton.ACTION_CHECK_APP_UPDATE" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".notifications.SchoolGeofenceReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
+            android:name=".widget.TimetableWidgetProvider"
+            android:label="@string/widget_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.simplebutton.ACTION_REFRESH_WIDGET" />
+                <action android:name="com.example.simplebutton.ACTION_WIDGET_SCHEDULED_UPDATE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/timetable_widget_info" />
         </receiver>
 
         <service

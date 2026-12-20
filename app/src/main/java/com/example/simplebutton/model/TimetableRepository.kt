@@ -1,10 +1,15 @@
 package com.example.simplebutton.model
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationManagerCompat
+import com.example.simplebutton.notifications.SchoolGeofenceManager
 import com.example.simplebutton.notifications.TimetableNotificationScheduler
+import com.example.simplebutton.widget.TimetableWidgetProvider
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
@@ -29,7 +34,11 @@ class TimetableRepository(context: Context? = null) {
             year = prefs?.getString("student_year", "S1") ?: "S1",
             house = prefs?.getString("student_house", "Devon") ?: "Devon",
             className = prefs?.getString("student_class", "") ?: "",
-            completedOnboarding = prefs?.getBoolean("completed_onboarding", false) ?: false
+            completedOnboarding = prefs?.getBoolean("completed_onboarding", false) ?: false,
+            avatarEmoji = prefs?.getString("student_avatar_emoji", "") ?: "",
+            avatarType = prefs?.getString("student_avatar_type", "initials") ?: "initials",
+            avatarColor = prefs?.getString("student_avatar_color", "") ?: "",
+            avatarDataUrl = prefs?.getString("student_avatar_data_url", "") ?: ""
         )
     )
 
@@ -39,6 +48,382 @@ class TimetableRepository(context: Context? = null) {
     fun setNotificationsEnabled(enabled: Boolean) {
         notificationsEnabled.value = enabled
         prefs?.edit()?.putBoolean("notifications_enabled", enabled)?.apply()
+    }
+
+    // Off School Mode: temporarily disables period and daily brief alerts
+    val offSchoolModeEnabled = mutableStateOf(prefs?.getBoolean("off_school_mode_enabled", false) ?: false)
+
+    fun setOffSchoolModeEnabled(enabled: Boolean) {
+        offSchoolModeEnabled.value = enabled
+        if (!enabled) {
+            autoOffSchoolActive.value = false
+            autoOffSchoolDate.value = ""
+            pendingAttendancePrompt.value = false
+        } else {
+            pendingAttendancePrompt.value = false
+        }
+        prefs?.edit()?.apply {
+            putBoolean("off_school_mode_enabled", enabled)
+            putBoolean("pending_attendance_prompt", false)
+            if (!enabled) {
+                putBoolean("auto_off_school_active", false)
+                putString("auto_off_school_date", "")
+            }
+            apply()
+        }
+        if (enabled && appContext != null) {
+            try {
+                val nm = NotificationManagerCompat.from(appContext)
+                nm.cancel(1001) // NOTIFICATION_ID_PERIOD
+                nm.cancel(1002) // NOTIFICATION_ID_BRIEF
+                nm.cancel(1003) // NOTIFICATION_ID_VICINITY_STATUS
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Completely turns off Off School Mode (clearing both manual and vicinity auto-active states)
+     * and ensures scheduled notification alarms are restored if notifications are enabled.
+     */
+    fun turnOffOffSchoolMode(context: Context? = null) {
+        offSchoolModeEnabled.value = false
+        autoOffSchoolActive.value = false
+        autoOffSchoolDate.value = ""
+        pendingAttendancePrompt.value = false
+        attendancePromptSentDate.value = ""
+        attendanceConfirmedYesDate.value = ""
+        prefs?.edit()?.apply {
+            putBoolean("off_school_mode_enabled", false)
+            putBoolean("auto_off_school_active", false)
+            putString("auto_off_school_date", "")
+            putBoolean("pending_attendance_prompt", false)
+            putString("attendance_prompt_sent_date", "")
+            putString("attendance_confirmed_yes_date", "")
+            apply()
+        }
+        val targetContext = context ?: appContext
+        if (targetContext != null) {
+            try {
+                NotificationManagerCompat.from(targetContext).cancel(1003) // NOTIFICATION_ID_VICINITY_STATUS
+            } catch (_: Exception) {}
+        }
+        if (notificationsEnabled.value && targetContext != null) {
+            try {
+                TimetableNotificationScheduler.scheduleAll(targetContext, this)
+            } catch (_: Exception) {}
+        }
+    }
+
+    // School Vicinity Checker: smart location check before each period
+    val schoolVicinityCheckEnabled = mutableStateOf(prefs?.getBoolean("school_vicinity_check_enabled", false) ?: false)
+
+    fun setSchoolVicinityCheckEnabled(enabled: Boolean) {
+        schoolVicinityCheckEnabled.value = enabled
+        prefs?.edit()?.putBoolean("school_vicinity_check_enabled", enabled)?.apply()
+    }
+
+    // Auto-disabled state from vicinity check (device was detected outside school grounds)
+    val autoOffSchoolActive = mutableStateOf(prefs?.getBoolean("auto_off_school_active", false) ?: false)
+    val autoOffSchoolDate = mutableStateOf(prefs?.getString("auto_off_school_date", "") ?: "")
+
+    // Period 1 "Are you going to school?" prompt state
+    val pendingAttendancePrompt = mutableStateOf(prefs?.getBoolean("pending_attendance_prompt", false) ?: false)
+    val attendancePromptSentDate = mutableStateOf(prefs?.getString("attendance_prompt_sent_date", "") ?: "")
+    val attendanceConfirmedYesDate = mutableStateOf(prefs?.getString("attendance_confirmed_yes_date", "") ?: "")
+
+    fun setAutoOffSchoolActive(active: Boolean) {
+        autoOffSchoolActive.value = active
+        if (!active) {
+            autoOffSchoolDate.value = ""
+        }
+        prefs?.edit()?.apply {
+            putBoolean("auto_off_school_active", active)
+            if (!active) {
+                putString("auto_off_school_date", "")
+            }
+            apply()
+        }
+    }
+
+    fun isAttendancePromptActiveToday(todayIso: String = LocalDate.now().toString()): Boolean {
+        return pendingAttendancePrompt.value &&
+            attendancePromptSentDate.value == todayIso &&
+            !offSchoolModeEnabled.value &&
+            !autoOffSchoolActive.value
+    }
+
+    val isEffectiveOffSchoolMode: Boolean
+        get() = offSchoolModeEnabled.value || (schoolVicinityCheckEnabled.value && autoOffSchoolActive.value)
+
+    // Last vicinity check timestamp, distance, and diagnostic source info
+    val lastVicinityCheckTime = mutableStateOf(prefs?.getLong("last_vicinity_check_time", 0L) ?: 0L)
+    val lastVicinityUnavailableTime = mutableStateOf(prefs?.getLong("last_vicinity_unavailable_time", 0L) ?: 0L)
+    val lastVicinityCheckDistance = mutableStateOf(prefs?.getFloat("last_vicinity_check_distance", -1f) ?: -1f)
+    val lastVicinityCheckAtSchool = mutableStateOf(prefs?.getBoolean("last_vicinity_check_at_school", true) ?: true)
+    val lastVicinityCheckSource = mutableStateOf(prefs?.getString("last_vicinity_check_source", "") ?: "")
+    val lastGeofenceTransitionTime = mutableStateOf(prefs?.getLong("last_geofence_transition_time", 0L) ?: 0L)
+
+    /**
+     * Records a passive vicinity observation (e.g. from onResume, boot, Settings Check Now, or pre-check).
+     * If at school, clears any pending P1 attendance prompt and Day-1 auto off-school mode (never manual lock).
+     * If away, updates telemetry only without prematurely activating Day-1 Out Of School mode.
+     */
+    fun recordVicinityObservation(
+        atSchool: Boolean,
+        distanceMeters: Float,
+        timestamp: Long = System.currentTimeMillis(),
+        source: String = ""
+    ) {
+        recordVicinityCheckResult(
+            atSchool = atSchool,
+            distanceMeters = distanceMeters,
+            timestamp = timestamp,
+            source = source,
+            updateAutoOffSchool = false
+        )
+    }
+
+    fun triggerAttendancePrompt(todayIso: String = LocalDate.now().toString()) {
+        pendingAttendancePrompt.value = true
+        attendancePromptSentDate.value = todayIso
+        prefs?.edit()?.apply {
+            putBoolean("pending_attendance_prompt", true)
+            putString("attendance_prompt_sent_date", todayIso)
+            apply()
+        }
+    }
+
+    fun confirmGoingToSchoolToday(todayIso: String = LocalDate.now().toString()) {
+        pendingAttendancePrompt.value = false
+        attendanceConfirmedYesDate.value = todayIso
+        prefs?.edit()?.apply {
+            putBoolean("pending_attendance_prompt", false)
+            putString("attendance_confirmed_yes_date", todayIso)
+            apply()
+        }
+        if (appContext != null) {
+            try {
+                NotificationManagerCompat.from(appContext).cancel(1003) // NOTIFICATION_ID_VICINITY_STATUS
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun confirmNotGoingToSchoolToday(todayIso: String = LocalDate.now().toString()) {
+        pendingAttendancePrompt.value = false
+        autoOffSchoolActive.value = true
+        autoOffSchoolDate.value = todayIso
+        prefs?.edit()?.apply {
+            putBoolean("pending_attendance_prompt", false)
+            putBoolean("auto_off_school_active", true)
+            putString("auto_off_school_date", todayIso)
+            apply()
+        }
+        if (appContext != null) {
+            try {
+                val nm = NotificationManagerCompat.from(appContext)
+                nm.cancel(1001) // NOTIFICATION_ID_PERIOD
+                nm.cancel(1003) // NOTIFICATION_ID_VICINITY_STATUS
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun enterAutoOutOfSchoolMode(todayIso: String = LocalDate.now().toString()) {
+        pendingAttendancePrompt.value = false
+        autoOffSchoolActive.value = true
+        autoOffSchoolDate.value = todayIso
+        prefs?.edit()?.apply {
+            putBoolean("pending_attendance_prompt", false)
+            putBoolean("auto_off_school_active", true)
+            putString("auto_off_school_date", todayIso)
+            apply()
+        }
+        if (appContext != null) {
+            try {
+                NotificationManagerCompat.from(appContext).cancel(1001) // NOTIFICATION_ID_PERIOD
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Escalates Day-2+ Out Of School into locked manual Off School Mode.
+     * Does NOT cancel notification ID 1003 so the caller can post the final Day-2 notice on 1003.
+     */
+    fun escalateToManualOffSchoolMode() {
+        offSchoolModeEnabled.value = true
+        autoOffSchoolActive.value = false
+        autoOffSchoolDate.value = ""
+        pendingAttendancePrompt.value = false
+        prefs?.edit()?.apply {
+            putBoolean("off_school_mode_enabled", true)
+            putBoolean("auto_off_school_active", false)
+            putString("auto_off_school_date", "")
+            putBoolean("pending_attendance_prompt", false)
+            apply()
+        }
+        if (appContext != null) {
+            try {
+                val nm = NotificationManagerCompat.from(appContext)
+                nm.cancel(1001) // NOTIFICATION_ID_PERIOD
+                nm.cancel(1002) // NOTIFICATION_ID_BRIEF
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun recordVicinityCheckResult(
+        atSchool: Boolean,
+        distanceMeters: Float,
+        timestamp: Long = System.currentTimeMillis(),
+        source: String = "",
+        updateAutoOffSchool: Boolean = true
+    ) {
+        lastVicinityCheckAtSchool.value = atSchool
+        lastVicinityCheckDistance.value = distanceMeters
+        lastVicinityCheckTime.value = timestamp
+        if (source.isNotBlank()) {
+            lastVicinityCheckSource.value = source
+        }
+
+        val editor = prefs?.edit()
+        editor?.putBoolean("last_vicinity_check_at_school", atSchool)
+        editor?.putFloat("last_vicinity_check_distance", distanceMeters)
+        editor?.putLong("last_vicinity_check_time", timestamp)
+        if (source.isNotBlank()) {
+            editor?.putString("last_vicinity_check_source", source)
+        }
+
+        if (atSchool) {
+            pendingAttendancePrompt.value = false
+            editor?.putBoolean("pending_attendance_prompt", false)
+            if (appContext != null) {
+                try {
+                    NotificationManagerCompat.from(appContext).cancel(1003) // NOTIFICATION_ID_VICINITY_STATUS
+                } catch (_: Exception) {}
+            }
+            if (!offSchoolModeEnabled.value) {
+                autoOffSchoolActive.value = false
+                autoOffSchoolDate.value = ""
+                editor?.putBoolean("auto_off_school_active", false)
+                editor?.putString("auto_off_school_date", "")
+            }
+        } else if (updateAutoOffSchool) {
+            autoOffSchoolActive.value = true
+            if (autoOffSchoolDate.value.isBlank()) {
+                val todayIso = LocalDate.now().toString()
+                autoOffSchoolDate.value = todayIso
+                editor?.putString("auto_off_school_date", todayIso)
+            }
+            editor?.putBoolean("auto_off_school_active", true)
+            if (appContext != null) {
+                try {
+                    val nm = NotificationManagerCompat.from(appContext)
+                    nm.cancel(1001) // NOTIFICATION_ID_PERIOD
+                } catch (_: Exception) {}
+            }
+        }
+
+        editor?.apply()
+    }
+
+    fun recordVicinityUnavailable(source: String, timestamp: Long = System.currentTimeMillis()) {
+        lastVicinityCheckSource.value = source
+        lastVicinityUnavailableTime.value = timestamp
+        lastVicinityCheckTime.value = lastVicinityCheckTime.value // Preserve last verified check timestamp
+        prefs?.edit()?.apply {
+            putString("last_vicinity_check_source", source)
+            putLong("last_vicinity_unavailable_time", timestamp)
+            apply()
+        }
+    }
+
+    fun recordGeofenceTransition(
+        atSchool: Boolean,
+        distanceMeters: Float,
+        timestamp: Long = System.currentTimeMillis(),
+        source: String,
+        updateAutoOffSchool: Boolean = false
+    ) {
+        lastGeofenceTransitionTime.value = timestamp
+        prefs?.edit()?.putLong("last_geofence_transition_time", timestamp)?.apply()
+        recordVicinityCheckResult(
+            atSchool = atSchool,
+            distanceMeters = distanceMeters,
+            timestamp = timestamp,
+            source = source,
+            updateAutoOffSchool = updateAutoOffSchool
+        )
+    }
+
+    fun refreshOffSchoolAndVicinityState() {
+        val p = prefs ?: return
+        offSchoolModeEnabled.value = p.getBoolean("off_school_mode_enabled", false)
+        schoolVicinityCheckEnabled.value = p.getBoolean("school_vicinity_check_enabled", false)
+        autoOffSchoolActive.value = p.getBoolean("auto_off_school_active", false)
+        autoOffSchoolDate.value = p.getString("auto_off_school_date", "") ?: ""
+        pendingAttendancePrompt.value = p.getBoolean("pending_attendance_prompt", false)
+        attendancePromptSentDate.value = p.getString("attendance_prompt_sent_date", "") ?: ""
+        attendanceConfirmedYesDate.value = p.getString("attendance_confirmed_yes_date", "") ?: ""
+        lastVicinityCheckTime.value = p.getLong("last_vicinity_check_time", 0L)
+        lastVicinityUnavailableTime.value = p.getLong("last_vicinity_unavailable_time", 0L)
+        lastVicinityCheckDistance.value = p.getFloat("last_vicinity_check_distance", -1f)
+        lastVicinityCheckAtSchool.value = p.getBoolean("last_vicinity_check_at_school", true)
+        lastVicinityCheckSource.value = p.getString("last_vicinity_check_source", "") ?: ""
+        lastGeofenceTransitionTime.value = p.getLong("last_geofence_transition_time", 0L)
+        simulatedLocation.value = loadSimulatedLocation(p)
+    }
+
+    private fun loadSimulatedLocation(p: SharedPreferences?): Pair<Double, Double>? {
+        if (p == null || !p.getBoolean("sim_loc_enabled", false)) return null
+        val latBits = p.getLong("sim_loc_lat_bits", 0L)
+        val lngBits = p.getLong("sim_loc_lng_bits", 0L)
+        return Pair(Double.fromBits(latBits), Double.fromBits(lngBits))
+    }
+
+    // Keep strong reference because SharedPreferences holds listeners weakly
+    private val prefsChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "off_school_mode_enabled" ||
+            key == "school_vicinity_check_enabled" ||
+            key == "auto_off_school_active" ||
+            key == "auto_off_school_date" ||
+            key == "pending_attendance_prompt" ||
+            key == "attendance_prompt_sent_date" ||
+            key == "attendance_confirmed_yes_date" ||
+            key == "last_vicinity_check_time" ||
+            key == "last_vicinity_unavailable_time" ||
+            key == "last_vicinity_check_distance" ||
+            key == "last_vicinity_check_at_school" ||
+            key == "last_vicinity_check_source" ||
+            key == "last_geofence_transition_time" ||
+            key == "sim_loc_enabled" ||
+            key == "sim_loc_lat_bits" ||
+            key == "sim_loc_lng_bits"
+        ) {
+            Handler(Looper.getMainLooper()).post {
+                refreshOffSchoolAndVicinityState()
+            }
+        }
+    }
+
+    // Location Simulation override for testing/QA (latitude to longitude), persisted for background receivers
+    val simulatedLocation = mutableStateOf<Pair<Double, Double>?>(loadSimulatedLocation(prefs))
+
+    fun setSimulatedLocation(lat: Double?, lng: Double?) {
+        if (lat != null && lng != null) {
+            simulatedLocation.value = Pair(lat, lng)
+            prefs?.edit()?.apply {
+                putBoolean("sim_loc_enabled", true)
+                putLong("sim_loc_lat_bits", lat.toRawBits())
+                putLong("sim_loc_lng_bits", lng.toRawBits())
+                apply()
+            }
+        } else {
+            simulatedLocation.value = null
+            prefs?.edit()?.apply {
+                putBoolean("sim_loc_enabled", false)
+                remove("sim_loc_lat_bits")
+                remove("sim_loc_lng_bits")
+                apply()
+            }
+        }
     }
 
     // Daily Brief Settings
@@ -63,6 +448,7 @@ class TimetableRepository(context: Context? = null) {
     init {
         loadSavedPeriods()
         FacultyDatabase.init(context)
+        prefs?.registerOnSharedPreferenceChangeListener(prefsChangeListener)
     }
 
     fun saveUserProfile(profile: UserProfile) {
@@ -73,6 +459,10 @@ class TimetableRepository(context: Context? = null) {
             putString("student_house", profile.house)
             putString("student_class", profile.className)
             putBoolean("completed_onboarding", profile.completedOnboarding)
+            putString("student_avatar_emoji", profile.avatarEmoji)
+            putString("student_avatar_type", profile.avatarType)
+            putString("student_avatar_color", profile.avatarColor)
+            putString("student_avatar_data_url", profile.avatarDataUrl)
             apply()
         }
     }
@@ -87,6 +477,7 @@ class TimetableRepository(context: Context? = null) {
         if (ctx != null) {
             try {
                 TimetableNotificationScheduler.cancelAll(ctx, this)
+                SchoolGeofenceManager.removeGeofence(ctx)
                 NotificationManagerCompat.from(ctx).cancelAll()
             } catch (_: Exception) {
                 // Ignore if notification manager or permission issue
@@ -123,10 +514,29 @@ class TimetableRepository(context: Context? = null) {
         // Reset Theme mode to system
         themeMode.value = "system"
 
+        // Reset Off School Mode and Vicinity Checker settings
+        offSchoolModeEnabled.value = false
+        schoolVicinityCheckEnabled.value = false
+        autoOffSchoolActive.value = false
+        autoOffSchoolDate.value = ""
+        pendingAttendancePrompt.value = false
+        attendancePromptSentDate.value = ""
+        attendanceConfirmedYesDate.value = ""
+        lastVicinityCheckTime.value = 0L
+        lastVicinityUnavailableTime.value = 0L
+        lastVicinityCheckDistance.value = -1f
+        lastVicinityCheckAtSchool.value = true
+        lastVicinityCheckSource.value = ""
+        lastGeofenceTransitionTime.value = 0L
+
         // Reset Simulation overrides
         simulatedTime.value = null
         simulatedDay.value = null
+        simulatedLocation.value = null
+
+        appContext?.let { TimetableWidgetProvider.updateAllWidgets(it) }
     }
+
 
     fun updateDailyBriefSettings(enabled: Boolean, sHour: Int, sMin: Int, eHour: Int, eMin: Int) {
         dailyBriefEnabled.value = enabled
@@ -185,7 +595,7 @@ class TimetableRepository(context: Context? = null) {
                                     periodIndex = pIdx,
                                     subject = parts[3],
                                     teacher = parts.getOrNull(4) ?: "",
-                                    room = parts.getOrNull(5) ?: "",
+                                    room = "",
                                     startTime = stdTimes.first,
                                     endTime = stdTimes.second
                                 )
@@ -210,6 +620,7 @@ class TimetableRepository(context: Context? = null) {
             "${p.id}|||${p.dayOfWeek.name}|||${p.periodIndex}|||${p.subject}|||${p.teacher}|||${p.room}|||${p.startTime}|||${p.endTime}|||${p.isBreakOrLunch}"
         }
         prefs?.edit()?.putString("saved_periods_data", raw)?.apply()
+        appContext?.let { TimetableWidgetProvider.updateAllWidgets(it) }
     }
 
     fun getEffectiveTime(): LocalTime {
@@ -223,11 +634,14 @@ class TimetableRepository(context: Context? = null) {
     fun setSimulatedTime(time: LocalTime?, day: DayOfWeek? = null) {
         simulatedTime.value = time
         simulatedDay.value = day
+        appContext?.let { TimetableWidgetProvider.updateAllWidgets(it) }
     }
 
     fun resetSimulation() {
         simulatedTime.value = null
         simulatedDay.value = null
+        setSimulatedLocation(null, null)
+        appContext?.let { TimetableWidgetProvider.updateAllWidgets(it) }
     }
 
     fun clearTimetable() {
@@ -236,6 +650,35 @@ class TimetableRepository(context: Context? = null) {
         periods.clear()
         periods.addAll(clearedSlots)
         prefs?.edit()?.putBoolean("has_loaded_timetable", false)?.remove("saved_periods_data")?.apply()
+        appContext?.let { TimetableWidgetProvider.updateAllWidgets(it) }
+    }
+
+    /**
+     * Replaces the entire weekly timetable using the provided list of periods while keeping all
+     * 31 canonical Lornshill bell slots intact and persisting immediately.
+     */
+    fun replaceAllPeriods(newPeriods: List<TimetablePeriod>) {
+        val standardSlots = SchoolSchedule.createAllWeeklySlots()
+            .associateBy { "${it.dayOfWeek.name}_P${it.periodIndex}" }
+            .toMutableMap()
+
+        for (period in newPeriods) {
+            val stdTimes = SchoolSchedule.getStandardSlotTimes(period.dayOfWeek, period.periodIndex)
+                ?: continue
+            val key = "${period.dayOfWeek.name}_P${period.periodIndex}"
+            standardSlots[key] = period.copy(
+                id = key,
+                startTime = stdTimes.first,
+                endTime = stdTimes.second
+            )
+        }
+
+        periods.clear()
+        periods.addAll(
+            standardSlots.values.sortedWith(compareBy({ it.dayOfWeek }, { it.periodIndex }))
+        )
+        prefs?.edit()?.putBoolean("has_loaded_timetable", true)?.apply()
+        persistPeriods()
     }
 
     fun loadPresetTimetable(savePref: Boolean = true, stageYear: String? = null) {
@@ -335,6 +778,7 @@ class TimetableRepository(context: Context? = null) {
 
         val standardized = updatedPeriod.copy(
             id = "${updatedPeriod.dayOfWeek.name}_P${updatedPeriod.periodIndex}",
+            room = "",
             startTime = stdTimes.first,
             endTime = stdTimes.second
         )
@@ -383,22 +827,22 @@ class TimetableRepository(context: Context? = null) {
 
         // Check for period in progress
         val current = todayPeriods.firstOrNull {
-            !it.startTime.isAfter(currentTime) && currentTime.isBefore(it.endTime)
+            !it.bellStartTime.isAfter(currentTime) && currentTime.isBefore(it.bellEndTime)
         }
 
         // Find next period
         val next = if (current != null) {
-            todayPeriods.firstOrNull { it.startTime.isAfter(current.startTime) && !it.startTime.isBefore(currentTime) }
+            todayPeriods.firstOrNull { it.bellStartTime.isAfter(current.bellStartTime) && !it.bellStartTime.isBefore(currentTime) }
         } else {
-            todayPeriods.firstOrNull { it.startTime.isAfter(currentTime) }
+            todayPeriods.firstOrNull { it.bellStartTime.isAfter(currentTime) }
         }
 
         return Pair(current, next)
     }
 
     fun getCountdownStatus(period: TimetablePeriod, currentTime: LocalTime = getEffectiveTime()): PeriodCountdownStatus {
-        if (!period.startTime.isAfter(currentTime) && currentTime.isBefore(period.endTime)) {
-            val remaining = Duration.between(currentTime, period.endTime).toMinutes().coerceAtLeast(1)
+        if (!period.bellStartTime.isAfter(currentTime) && currentTime.isBefore(period.bellEndTime)) {
+            val remaining = Duration.between(currentTime, period.bellEndTime).toMinutes().coerceAtLeast(1)
             return PeriodCountdownStatus(
                 state = PeriodState.IN_PROGRESS,
                 minutesDiff = remaining,
@@ -406,8 +850,8 @@ class TimetableRepository(context: Context? = null) {
             )
         }
 
-        if (currentTime.isBefore(period.startTime)) {
-            val minutesUntil = Duration.between(currentTime, period.startTime).toMinutes()
+        if (currentTime.isBefore(period.bellStartTime)) {
+            val minutesUntil = Duration.between(currentTime, period.bellStartTime).toMinutes()
             return when {
                 minutesUntil <= 0 -> PeriodCountdownStatus(PeriodState.STARTING_NOW, 0, "Starting now")
                 minutesUntil == 1L -> PeriodCountdownStatus(PeriodState.UPCOMING, 1, "Starts in 1 minute")
@@ -492,7 +936,7 @@ class TimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -567,7 +1011,7 @@ class TimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -642,7 +1086,7 @@ class TimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )
@@ -666,7 +1110,7 @@ class TimetableRepository(context: Context? = null) {
                 val subjects = when (day) {
                     DayOfWeek.MONDAY -> listOf(
                         Triple("Graphic Communication", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodworking", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Core P.E", "Mr. Green", "Games Hall"),
                         Triple("Physics", "Mr Munro-Faure", "Lab 1"),
@@ -678,7 +1122,7 @@ class TimetableRepository(context: Context? = null) {
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Geography", "Mrs Lawrence", "Room 8"),
                         Triple("Graphic Communication", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodworking", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15")
                     )
                     DayOfWeek.WEDNESDAY -> listOf(
@@ -694,13 +1138,13 @@ class TimetableRepository(context: Context? = null) {
                         Triple("Physics", "Mr Munro-Faure", "Lab 1"),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
                         Triple("Graphic Communication", "Mr Imlay", "Graphic Studio"),
-                        Triple("Practical Woodworking", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15")
                     )
                     DayOfWeek.FRIDAY -> listOf(
                         Triple("Geography", "Mrs Lawrence", "Room 8"),
                         Triple("Mathematics", "Mrs Young", "Room 10"),
-                        Triple("Practical Woodworking", "Mr Watson", "Tech Workshop 1"),
+                        Triple("Chemistry", "Mr Thomas", ""),
                         Triple("English", "Mr Ryder", "Room 15"),
                         Triple("Core P.E", "Mr Hillis", "Games Hall"),
                         Triple("Graphics", "Mr Imlay", "Graphic Studio")
@@ -717,7 +1161,7 @@ class TimetableRepository(context: Context? = null) {
                             periodIndex = idx + 1,
                             subject = sub,
                             teacher = teach,
-                            room = rm,
+                            room = "",
                             startTime = times.first,
                             endTime = times.second
                         )

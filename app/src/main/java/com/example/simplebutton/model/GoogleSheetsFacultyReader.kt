@@ -427,6 +427,7 @@ object GoogleSheetsFacultyReader {
     fun guessFacultyEmoji(name: String): String {
         val lower = name.lowercase()
         return when {
+            lower.contains("cafe") || lower.contains("coffee") || lower.contains("misc") -> "☕"
             lower.contains("creative") || lower.contains("art") || lower.contains("music") || lower.contains("drama") || lower.contains("photo") -> "🎨"
             lower.contains("design") || lower.contains("tech") || lower.contains("computing") || lower.contains("it") || lower.contains("craft") -> "💻"
             lower.contains("math") || lower.contains("numeracy") || lower.contains("algebra") -> "📐"
@@ -446,6 +447,8 @@ object GoogleSheetsFacultyReader {
     fun guessDepartmentSubjects(department: String): List<String> {
         val lower = department.lowercase()
         return when {
+            lower.contains("cafe") || lower.contains("coffee") || lower.contains("misc") ->
+                listOf("Cafe")
             lower.contains("creative") || lower.contains("art") || lower.contains("music") || lower.contains("drama") ->
                 listOf("Art & Design", "Music", "Drama", "Photography", "Creative Arts")
             lower.contains("design") || lower.contains("tech") || lower.contains("craft") || lower.contains("woodwork") ->

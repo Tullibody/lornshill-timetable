@@ -1,6 +1,8 @@
 package com.example.simplebutton
 
+import com.example.simplebutton.notifications.TimetableNotificationScheduler
 import com.example.simplebutton.remote.RemoteConfigManager
+import com.example.simplebutton.security.DevAuth
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +10,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 class RemoteConfigManagerTest {
 
@@ -255,5 +260,92 @@ class RemoteConfigManagerTest {
         val fixedNow = Instant.parse("2026-09-15T12:00:00Z")
         // Malformed string should fail gracefully and not throw exception
         assertFalse("Malformed date should not crash and should return false", RemoteConfigManager.isNotificationExpired("invalid-date-string", fixedNow))
+    }
+
+    // ==========================================
+    // 4. Update Notification & Scheduling Tests
+    // ==========================================
+
+    @Test
+    fun testUpdateNotificationCooldownAndNewVersionBypass() {
+        val now = 1700000000000L
+        assertTrue(
+            RemoteConfigManager.shouldSendUpdateNotification(
+                installedVersionCode = 4L,
+                latestVersionCode = 5L,
+                lastNotifiedVersion = 0L,
+                lastNotifiedTimestamp = 0L,
+                currentTimeMillis = now
+            )
+        )
+        assertFalse(
+            RemoteConfigManager.shouldSendUpdateNotification(
+                installedVersionCode = 4L,
+                latestVersionCode = 5L,
+                lastNotifiedVersion = 5L,
+                lastNotifiedTimestamp = now - (2L * 24L * 60L * 60L * 1000L),
+                currentTimeMillis = now
+            )
+        )
+        assertTrue(
+            RemoteConfigManager.shouldSendUpdateNotification(
+                installedVersionCode = 4L,
+                latestVersionCode = 6L,
+                lastNotifiedVersion = 5L,
+                lastNotifiedTimestamp = now - 60_000L,
+                currentTimeMillis = now
+            )
+        )
+        assertFalse(
+            RemoteConfigManager.shouldSendUpdateNotification(
+                installedVersionCode = 5L,
+                latestVersionCode = 5L,
+                lastNotifiedVersion = 0L,
+                lastNotifiedTimestamp = 0L,
+                currentTimeMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun testDailyUpdateCheckTriggerIsDstSafe() {
+        val london = ZoneId.of("Europe/London")
+        // Before 16:00 -> same day 16:00
+        val morning = LocalDateTime.of(2026, 3, 28, 9, 0)
+        val sameDayMillis = TimetableNotificationScheduler.computeNextDailyTriggerMillis(16, 0, morning, london)
+        val sameDayZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(sameDayMillis), london)
+        assertEquals(28, sameDayZdt.dayOfMonth)
+        assertEquals(16, sameDayZdt.hour)
+        assertEquals(0, sameDayZdt.minute)
+
+        // After 16:00 on day before DST spring-forward -> next day at 16:00 local time
+        val evening = LocalDateTime.of(2026, 3, 28, 17, 0)
+        val nextDayMillis = TimetableNotificationScheduler.computeNextDailyTriggerMillis(16, 0, evening, london)
+        val nextDayZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nextDayMillis), london)
+        assertEquals(29, nextDayZdt.dayOfMonth)
+        assertEquals(16, nextDayZdt.hour)
+        assertEquals(0, nextDayZdt.minute)
+    }
+
+    // ==========================================
+    // 5. DevAuth Parity with Website Tests
+    // ==========================================
+
+    @Test
+    fun testDevAuthConstantsMatchWebsiteAndSha256() {
+        assertEquals("lornshill-dev-v2:", DevAuth.DEV_PASS_SALT)
+        assertEquals(
+            "c7fb545da00cef0aa854d5a2d8ba87650c65bbfb6747ad4ffa5086c11e03e30b",
+            DevAuth.DEV_PASS_HASH
+        )
+        // Standard NIST SHA-256 test vector for "abc"
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            DevAuth.sha256Hex("abc")
+        )
+        // Matches the website's salted SHA-256 hash verification and rejects invalid input
+        assertTrue(DevAuth.verifyDevPassword("gemini3.8flash"))
+        assertFalse(DevAuth.verifyDevPassword("wrong-password"))
+        assertFalse(DevAuth.verifyDevPassword(""))
     }
 }

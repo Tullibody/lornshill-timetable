@@ -21,6 +21,8 @@ object TimetableSyncContract {
     const val KEY_STUDENT_CLASS = "student_class"
     const val KEY_TIMESTAMP = "timestamp"
     const val KEY_ACTION = "action"
+    const val KEY_OFF_SCHOOL_MODE = "off_school_mode"
+    const val KEY_VICINITY_CHECK_ENABLED = "vicinity_check_enabled"
 
     fun periodsToJson(periods: List<TimetablePeriod>): String {
         val array = JSONArray()
@@ -86,6 +88,9 @@ object TimetableSyncContract {
         obj.put("house", profile.house)
         obj.put("className", profile.className)
         obj.put("completedOnboarding", profile.completedOnboarding)
+        obj.put("avatarEmoji", profile.avatarEmoji)
+        obj.put("avatarType", profile.avatarType)
+        obj.put("avatarColor", profile.avatarColor)
         return obj.toString()
     }
 
@@ -98,7 +103,10 @@ object TimetableSyncContract {
                 year = obj.optString("year", "S1"),
                 house = obj.optString("house", "Devon"),
                 className = obj.optString("className", ""),
-                completedOnboarding = obj.optBoolean("completedOnboarding", false)
+                completedOnboarding = obj.optBoolean("completedOnboarding", false),
+                avatarEmoji = obj.optString("avatarEmoji", ""),
+                avatarType = obj.optString("avatarType", "initials"),
+                avatarColor = obj.optString("avatarColor", "")
             )
         } catch (_: Exception) {
             UserProfile()
